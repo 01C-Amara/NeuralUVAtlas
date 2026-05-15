@@ -380,6 +380,13 @@ fn stable_inverse_det_sq(det: f64, epsilon: f64) -> f64 {
         + 3.0 * delta * delta / epsilon.powi(4)
 }
 
+fn stable_inverse_det_sq_derivative(det: f64, epsilon: f64) -> f64 {
+    if det > epsilon {
+        return -2.0 / det.powi(3);
+    }
+    -2.0 / epsilon.powi(3) + 6.0 * (det - epsilon) / epsilon.powi(4)
+}
+
 fn refine_stable_dirichlet_chart(
     output: &MeshAsset,
     chart: &Chart,
@@ -400,7 +407,7 @@ fn refine_stable_dirichlet_chart(
 
     for _ in 0..24 {
         let gradient =
-            finite_difference_uv_gradient(output, chart, &vertices, &current, reference_uvs)?;
+            analytic_uv_refinement_gradient(output, chart, &vertices, &current, reference_uvs)?;
         let max_grad = gradient
             .iter()
             .flat_map(|(_, grad)| [grad.x.abs(), grad.y.abs()])
@@ -440,38 +447,87 @@ fn refine_stable_dirichlet_chart(
     Some(current)
 }
 
-fn finite_difference_uv_gradient(
+fn analytic_uv_refinement_gradient(
     output: &MeshAsset,
     chart: &Chart,
     vertices: &[usize],
     current: &HashMap<usize, Vec2>,
     reference: &HashMap<usize, Vec2>,
 ) -> Option<Vec<(usize, Vec2)>> {
-    let epsilon = 1.0e-5;
-    let mut gradient = Vec::with_capacity(vertices.len());
-    for &vertex in vertices {
-        let mut plus_x = current.clone();
-        plus_x.get_mut(&vertex)?.x += epsilon;
-        let mut minus_x = current.clone();
-        minus_x.get_mut(&vertex)?.x -= epsilon;
-        let grad_x = (stable_dirichlet_refinement_objective(output, chart, &plus_x, reference)?
-            - stable_dirichlet_refinement_objective(output, chart, &minus_x, reference)?)
-            / (2.0 * epsilon);
+    let mut gradient = vertices
+        .iter()
+        .copied()
+        .map(|vertex| (vertex, Vec2::ZERO))
+        .collect::<HashMap<_, _>>();
+    let mut total_area = 0.0_f64;
 
-        let mut plus_y = current.clone();
-        plus_y.get_mut(&vertex)?.y += epsilon;
-        let mut minus_y = current.clone();
-        minus_y.get_mut(&vertex)?.y -= epsilon;
-        let grad_y = (stable_dirichlet_refinement_objective(output, chart, &plus_y, reference)?
-            - stable_dirichlet_refinement_objective(output, chart, &minus_y, reference)?)
-            / (2.0 * epsilon);
-
-        if !grad_x.is_finite() || !grad_y.is_finite() {
+    for &face_index in &chart.face_indices {
+        let face = *output.mesh.faces.get(face_index)?;
+        let uv = face_uvs(face, current)?;
+        let data = local_face_jacobian_data(output, face, uv)?;
+        let j = data.j;
+        let frob_sq = j[0][0] * j[0][0] + j[0][1] * j[0][1] + j[1][0] * j[1][0] + j[1][1] * j[1][1];
+        let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+        if !frob_sq.is_finite() || !det.is_finite() {
             return None;
         }
-        gradient.push((vertex, Vec2::new(grad_x, grad_y)));
+        let g = stable_inverse_det_sq(det, 1.0e-4);
+        let gp = stable_inverse_det_sq_derivative(det, 1.0e-4);
+        let det_grad = [[j[1][1], -j[1][0]], [-j[0][1], j[0][0]]];
+        let mut grad_j = [[0.0_f64; 2]; 2];
+        for row in 0..2 {
+            for col in 0..2 {
+                grad_j[row][col] =
+                    data.area * (2.0 * j[row][col] * (1.0 + g) + frob_sq * gp * det_grad[row][col]);
+            }
+        }
+
+        let [v0, v1, v2] = face.0;
+        accumulate_uv_gradient(
+            gradient.get_mut(&v0)?,
+            Vec2::new(
+                grad_j[0][0] * -data.inv00 + grad_j[0][1] * (-data.inv01 - data.inv11),
+                grad_j[1][0] * -data.inv00 + grad_j[1][1] * (-data.inv01 - data.inv11),
+            ),
+        );
+        accumulate_uv_gradient(
+            gradient.get_mut(&v1)?,
+            Vec2::new(
+                grad_j[0][0] * data.inv00 + grad_j[0][1] * data.inv01,
+                grad_j[1][0] * data.inv00 + grad_j[1][1] * data.inv01,
+            ),
+        );
+        accumulate_uv_gradient(
+            gradient.get_mut(&v2)?,
+            Vec2::new(grad_j[0][1] * data.inv11, grad_j[1][1] * data.inv11),
+        );
+        total_area += data.area;
     }
-    Some(gradient)
+
+    if total_area <= 0.0 {
+        return None;
+    }
+    let anchor_scale = 2.0e-2 / vertices.len().max(1) as f64;
+    let mut ordered = Vec::with_capacity(vertices.len());
+    for &vertex in vertices {
+        let mut grad = *gradient.get(&vertex)?;
+        grad.x /= total_area;
+        grad.y /= total_area;
+        let uv = *current.get(&vertex)?;
+        let reference_uv = *reference.get(&vertex)?;
+        grad.x += anchor_scale * (uv.x - reference_uv.x);
+        grad.y += anchor_scale * (uv.y - reference_uv.y);
+        if !grad.x.is_finite() || !grad.y.is_finite() {
+            return None;
+        }
+        ordered.push((vertex, grad));
+    }
+    Some(ordered)
+}
+
+fn accumulate_uv_gradient(target: &mut Vec2, delta: Vec2) {
+    target.x += delta.x;
+    target.y += delta.y;
 }
 
 fn stable_dirichlet_refinement_objective(
@@ -1173,6 +1229,24 @@ fn local_face_jacobian(
     face: Face,
     uv: [Vec2; 3],
 ) -> Option<([[f64; 2]; 2], f64)> {
+    let data = local_face_jacobian_data(output, face, uv)?;
+    Some((data.j, data.area))
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LocalFaceJacobian {
+    j: [[f64; 2]; 2],
+    area: f64,
+    inv00: f64,
+    inv01: f64,
+    inv11: f64,
+}
+
+fn local_face_jacobian_data(
+    output: &MeshAsset,
+    face: Face,
+    uv: [Vec2; 3],
+) -> Option<LocalFaceJacobian> {
     let [a, b, c] = face.0;
     let pa = *output.mesh.vertices.get(a)?;
     let pb = *output.mesh.vertices.get(b)?;
@@ -1204,7 +1278,13 @@ fn local_face_jacobian(
         [du2.x * inv00, du2.x * inv01 + du3.x * inv11],
         [du2.y * inv00, du2.y * inv01 + du3.y * inv11],
     ];
-    Some((j, 0.5 * area2))
+    Some(LocalFaceJacobian {
+        j,
+        area: 0.5 * area2,
+        inv00,
+        inv01,
+        inv11,
+    })
 }
 
 fn dot(a: Vec3, b: Vec3) -> f64 {
@@ -1494,5 +1574,51 @@ mod tests {
 
         assert!(chart_uvs_are_valid(&input, &chart, &refined));
         assert!(after < before);
+    }
+
+    #[test]
+    fn analytic_dirichlet_gradient_matches_numeric_check() {
+        let input = MeshAsset::new(Mesh::new(
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+            ],
+            vec![Face([0, 1, 2]), Face([1, 3, 2])],
+        ));
+        let chart = Chart::new(0, ChartKind::NeuralCandidate, vec![0, 1]);
+        let vertices = vec![0, 1, 2, 3];
+        let reference = HashMap::from([
+            (0, Vec2::new(0.0, 0.0)),
+            (1, Vec2::new(1.0, 0.0)),
+            (2, Vec2::new(0.0, 1.0)),
+            (3, Vec2::new(1.0, 1.0)),
+        ]);
+        let current = HashMap::from([
+            (0, Vec2::new(0.03, 0.02)),
+            (1, Vec2::new(0.97, 0.04)),
+            (2, Vec2::new(0.02, 0.94)),
+            (3, Vec2::new(0.91, 0.82)),
+        ]);
+
+        let analytic =
+            analytic_uv_refinement_gradient(&input, &chart, &vertices, &current, &reference)
+                .unwrap()
+                .into_iter()
+                .collect::<HashMap<_, _>>();
+        let epsilon = 1.0e-6;
+        let mut plus = current.clone();
+        plus.get_mut(&3).unwrap().x += epsilon;
+        let mut minus = current.clone();
+        minus.get_mut(&3).unwrap().x -= epsilon;
+        let numeric_x = (stable_dirichlet_refinement_objective(&input, &chart, &plus, &reference)
+            .unwrap()
+            - stable_dirichlet_refinement_objective(&input, &chart, &minus, &reference).unwrap())
+            / (2.0 * epsilon);
+
+        let grad = analytic.get(&3).unwrap();
+        let tolerance = 1.0e-3 * numeric_x.abs().max(1.0);
+        assert!((grad.x - numeric_x).abs() <= tolerance);
     }
 }
