@@ -29,7 +29,7 @@ pub use io::{
 pub use mesh::{Face, Mesh, Vec2, Vec3};
 pub use pack::{
     AtlasPack, Island, MaxRectsPacker, PackValidationReport, PackedIsland, PackingOptions,
-    ShelfPacker,
+    PolygonBounds, ShelfPacker, UdimAtlasPack, UdimOptions, UdimTilePack,
 };
 pub use pipeline::{CoverageSummary, ProductionConfig, ProductionPipeline, ProductionPlan};
 pub use repair::{

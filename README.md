@@ -32,7 +32,8 @@ Implemented today:
 - Conservative closed-component chart cutting: components with no boundary are
   routed to per-face fallback until full seam optimization is available.
 - Deterministic max-rects packing with padding, 90-degree rotation, occupancy,
-  overlap checks, and out-of-bounds checks.
+  overlap checks, out-of-bounds checks, polygon-outline-derived island bounds,
+  texel-density scaling primitives, and UDIM tile planning.
 - Native atlas writeback to OBJ/MTL with fresh packed loop UVs.
 - Embedded-buffer `.gltf` and binary `.glb` export with loop-expanded vertices
   and UVs.
@@ -50,8 +51,9 @@ Not production-complete yet:
 - No automatic seam cutting for closed meshes into high-quality disk charts.
 - No robust mesh repair/remeshing for arbitrary generated fragments beyond
   conservative validation and fallback.
-- No polygon-outline island packing, texel-density targets, UDIM output, or
-  material-group scale constraints yet.
+- No exact polygon collision packing, mip dilation, or material-group scale
+  constraints yet. UDIM planning and texel-density scaling exist in the native
+  core, but the CLI still writes one packed atlas by default.
 - `neural-native` is a native SIREN warm-start fitter against the validated
   harmonic target; it is not yet a full native port of the paper optimizer with
   LBO spectral features and stable Dirichlet optimization.
@@ -85,7 +87,7 @@ The main core modules are:
 - `topology`: mesh validity and connected face components.
 - `uv`: UV validity and distortion metrics.
 - `chart`: chart records and quality summaries.
-- `pack`: shelf and max-rects packers.
+- `pack`: shelf, max-rects, polygon-bound, texel-density, and UDIM packers.
 - `atlas`: solver dispatch, chart UV generation, fallback writeback.
 - `pipeline`: production planning, coverage accounting, pack generation.
 
@@ -269,10 +271,12 @@ the basic unwrap/write/validate loop.
 
 4. Production packing
 
-   The max-rects packer is deterministic and validated, but it packs rectangular
-   island bounds. A production atlas should add polygon-outline packing,
-   configurable pixel padding, mip-safe dilation margins, texel-density targets,
-   material-group scale preservation, multi-atlas output, and UDIM layout.
+   The max-rects packer is deterministic and validated. It now accepts
+   polygon-outline-derived island bounds, can rescale islands by texel-density
+   targets, and can plan islands across UDIM tiles. Remaining work: exact
+   polygon collision tests instead of rectangular collision only, mip-safe
+   dilation margins, material-group scale preservation, and wiring UDIM output
+   through atlas writeback and the CLI.
 
 5. Output formats
 

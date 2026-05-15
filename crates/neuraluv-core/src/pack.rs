@@ -6,6 +6,7 @@ pub struct Island {
     pub width: f64,
     pub height: f64,
     pub area: f64,
+    pub outline: Option<Vec<Vec2>>,
     pub material_id: Option<u32>,
 }
 
@@ -18,8 +19,66 @@ impl Island {
             width,
             height,
             area: width * height,
+            outline: None,
             material_id: None,
         }
+    }
+
+    pub fn from_polygon(id: usize, outline: &[Vec2]) -> Option<Self> {
+        let bounds = PolygonBounds::from_outline(outline)?;
+        let mut island = Self::new(id, bounds.width(), bounds.height());
+        island.area = polygon_area(outline).unwrap_or(island.area);
+        island.outline = Some(outline.to_vec());
+        Some(island)
+    }
+
+    pub fn with_texel_density(
+        mut self,
+        source_area: f64,
+        texel_density: f64,
+        atlas_resolution: f64,
+    ) -> Self {
+        if source_area > 0.0 && texel_density > 0.0 && atlas_resolution > 0.0 {
+            let uv_area =
+                source_area * texel_density * texel_density / (atlas_resolution * atlas_resolution);
+            let scale = (uv_area / self.area.max(1.0e-12)).sqrt();
+            self.width *= scale;
+            self.height *= scale;
+            self.area = self.width * self.height;
+        }
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PolygonBounds {
+    pub min: Vec2,
+    pub max: Vec2,
+}
+
+impl PolygonBounds {
+    pub fn from_outline(outline: &[Vec2]) -> Option<Self> {
+        if outline.len() < 3 {
+            return None;
+        }
+        let mut min = Vec2::new(f64::INFINITY, f64::INFINITY);
+        let mut max = Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for &point in outline {
+            if !point.x.is_finite() || !point.y.is_finite() {
+                return None;
+            }
+            min = min.min(point);
+            max = max.max(point);
+        }
+        (max.x > min.x && max.y > min.y).then_some(Self { min, max })
+    }
+
+    pub fn width(self) -> f64 {
+        self.max.x - self.min.x
+    }
+
+    pub fn height(self) -> f64 {
+        self.max.y - self.min.y
     }
 }
 
@@ -57,6 +116,90 @@ pub struct AtlasPack {
     pub atlas_width: f64,
     pub atlas_height: f64,
     pub occupancy: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UdimOptions {
+    pub tiles_u: usize,
+    pub tiles_v: usize,
+    pub tile_width: f64,
+    pub tile_height: f64,
+    pub padding: f64,
+    pub allow_rotate_90: bool,
+}
+
+impl Default for UdimOptions {
+    fn default() -> Self {
+        Self {
+            tiles_u: 1,
+            tiles_v: 1,
+            tile_width: 1.0,
+            tile_height: 1.0,
+            padding: 0.002,
+            allow_rotate_90: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UdimTilePack {
+    pub udim: u32,
+    pub tile_u: usize,
+    pub tile_v: usize,
+    pub pack: AtlasPack,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UdimAtlasPack {
+    pub tiles: Vec<UdimTilePack>,
+    pub failed_islands: Vec<usize>,
+    pub occupancy: f64,
+}
+
+impl UdimAtlasPack {
+    pub fn to_json(&self) -> String {
+        let tiles = self
+            .tiles
+            .iter()
+            .map(|tile| {
+                format!(
+                    concat!(
+                        "{{",
+                        "\"udim\":{},",
+                        "\"tile_u\":{},",
+                        "\"tile_v\":{},",
+                        "\"packed_islands\":{},",
+                        "\"failed_islands\":{},",
+                        "\"occupancy\":{}",
+                        "}}"
+                    ),
+                    tile.udim,
+                    tile.tile_u,
+                    tile.tile_v,
+                    tile.pack.islands.len(),
+                    tile.pack.failed_islands.len(),
+                    tile.pack.occupancy
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            concat!(
+                "{{",
+                "\"tiles\":[{}],",
+                "\"failed_islands\":[{}],",
+                "\"occupancy\":{}",
+                "}}"
+            ),
+            tiles,
+            self.failed_islands
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+            self.occupancy
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,6 +443,62 @@ impl MaxRectsPacker {
             occupancy,
         }
     }
+
+    pub fn pack_udim(islands: &[Island], options: UdimOptions) -> UdimAtlasPack {
+        let mut remaining = islands.to_vec();
+        let mut tiles = Vec::new();
+        let mut total_packed_area = 0.0;
+        let tile_count = options.tiles_u.saturating_mul(options.tiles_v).max(1);
+
+        for tile_index in 0..tile_count {
+            if remaining.is_empty() {
+                break;
+            }
+            let tile_u = tile_index % options.tiles_u.max(1);
+            let tile_v = tile_index / options.tiles_u.max(1);
+            let mut pack = Self::pack(
+                &remaining,
+                PackingOptions {
+                    atlas_width: options.tile_width,
+                    atlas_height: options.tile_height,
+                    padding: options.padding,
+                    allow_rotate_90: options.allow_rotate_90,
+                },
+            );
+            if pack.islands.is_empty() {
+                continue;
+            }
+            let packed_ids = pack
+                .islands
+                .iter()
+                .map(|island| island.id)
+                .collect::<std::collections::HashSet<_>>();
+            total_packed_area += remaining
+                .iter()
+                .filter(|island| packed_ids.contains(&island.id))
+                .map(|island| island.area)
+                .sum::<f64>();
+            remaining.retain(|island| !packed_ids.contains(&island.id));
+            pack.failed_islands.clear();
+            tiles.push(UdimTilePack {
+                udim: 1001 + tile_u as u32 + 10 * tile_v as u32,
+                tile_u,
+                tile_v,
+                pack,
+            });
+        }
+
+        let atlas_area = options.tile_width * options.tile_height * tile_count as f64;
+        UdimAtlasPack {
+            tiles,
+            failed_islands: remaining.into_iter().map(|island| island.id).collect(),
+            occupancy: if atlas_area > 0.0 {
+                total_packed_area / atlas_area
+            } else {
+                0.0
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -480,6 +679,23 @@ fn ordered_float(value: f64) -> u64 {
     value.max(0.0).to_bits()
 }
 
+fn polygon_area(outline: &[Vec2]) -> Option<f64> {
+    if outline.len() < 3 {
+        return None;
+    }
+    let mut twice_area = 0.0;
+    for index in 0..outline.len() {
+        let a = outline[index];
+        let b = outline[(index + 1) % outline.len()];
+        if !a.x.is_finite() || !a.y.is_finite() || !b.x.is_finite() || !b.y.is_finite() {
+            return None;
+        }
+        twice_area += a.x * b.y - b.x * a.y;
+    }
+    let area = 0.5 * twice_area.abs();
+    (area > f64::EPSILON).then_some(area)
+}
+
 fn islands_overlap(a: &PackedIsland, b: &PackedIsland) -> bool {
     let a_min_x = a.offset.x;
     let a_min_y = a.offset.y;
@@ -504,6 +720,30 @@ mod tests {
         assert_eq!(pack.islands.len(), 2);
         assert!(pack.failed_islands.is_empty());
         assert!(pack.validate().is_valid());
+    }
+
+    #[test]
+    fn builds_island_from_polygon_outline() {
+        let outline = vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(0.5, 0.0),
+            Vec2::new(0.5, 0.25),
+            Vec2::new(0.0, 0.25),
+        ];
+        let island = Island::from_polygon(7, &outline).expect("valid outline");
+        assert_eq!(island.id, 7);
+        assert_eq!(island.width, 0.5);
+        assert_eq!(island.height, 0.25);
+        assert_eq!(island.area, 0.125);
+        assert_eq!(island.outline.as_ref().map(Vec::len), Some(4));
+    }
+
+    #[test]
+    fn texel_density_scales_island_area() {
+        let island = Island::new(0, 1.0, 1.0).with_texel_density(1.0, 512.0, 1024.0);
+        assert!((island.width - 0.5).abs() < 1.0e-12);
+        assert!((island.height - 0.5).abs() < 1.0e-12);
+        assert!((island.area - 0.25).abs() < 1.0e-12);
     }
 
     #[test]
@@ -569,5 +809,34 @@ mod tests {
         assert_eq!(pack.islands.len(), 1);
         assert!(pack.islands[0].rotated);
         assert!(pack.validate().is_valid());
+    }
+
+    #[test]
+    fn max_rects_spreads_islands_across_udims() {
+        let islands = vec![
+            Island::new(0, 0.9, 0.9),
+            Island::new(1, 0.9, 0.9),
+            Island::new(2, 0.9, 0.9),
+        ];
+        let pack = MaxRectsPacker::pack_udim(
+            &islands,
+            UdimOptions {
+                tiles_u: 2,
+                tiles_v: 1,
+                tile_width: 1.0,
+                tile_height: 1.0,
+                padding: 0.0,
+                allow_rotate_90: false,
+            },
+        );
+        assert_eq!(pack.tiles.len(), 2);
+        assert_eq!(pack.tiles[0].udim, 1001);
+        assert_eq!(pack.tiles[1].udim, 1002);
+        assert_eq!(pack.tiles[0].pack.failed_islands.len(), 0);
+        assert_eq!(pack.failed_islands, vec![2]);
+        assert!(pack
+            .tiles
+            .iter()
+            .all(|tile| tile.pack.validate().is_valid()));
     }
 }
