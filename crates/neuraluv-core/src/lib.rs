@@ -1,5 +1,6 @@
 //! Core geometry types for NeuralUVAtlas.
 
+pub mod atlas;
 pub mod chart;
 pub mod io;
 pub mod mesh;
@@ -9,6 +10,7 @@ pub mod report;
 pub mod topology;
 pub mod uv;
 
+pub use atlas::build_packed_fallback_atlas;
 pub use chart::{Chart, ChartKind, ChartQuality};
 pub use io::{
     gltf::load_gltf,
@@ -24,7 +26,7 @@ pub use pack::{
     AtlasPack, Island, MaxRectsPacker, PackValidationReport, PackedIsland, PackingOptions,
     ShelfPacker,
 };
-pub use pipeline::{CoverageSummary, ProductionConfig, ProductionPipeline};
+pub use pipeline::{CoverageSummary, ProductionConfig, ProductionPipeline, ProductionPlan};
 pub use report::{escape_json, finite_json_number, PipelineReport, StageReport, StageStatus};
 pub use topology::{connected_face_components, TopologyReport, TopologyValidator};
 pub use uv::{UvMetrics, UvSet};

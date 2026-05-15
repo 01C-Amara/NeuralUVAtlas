@@ -1,6 +1,7 @@
 use neuraluv_core::{
-    escape_json, load_mesh_asset, write_mtl_asset, write_obj_asset_with_mtl, Face, Mesh,
-    ProductionConfig, ProductionPipeline, TopologyValidator, UvMetrics, Vec3,
+    build_packed_fallback_atlas, escape_json, load_mesh_asset, write_mtl_asset,
+    write_obj_asset_with_mtl, Face, Mesh, ProductionConfig, ProductionPipeline, TopologyValidator,
+    UvMetrics, Vec3,
 };
 use std::{fs, path::Path};
 
@@ -205,15 +206,18 @@ fn unwrap_path(args: &[String]) {
         std::process::exit(1);
     });
     let pipeline = ProductionPipeline::new(config);
-    let (charts, coverage, report) = pipeline.plan_mesh(&asset.mesh);
+    let plan = pipeline.plan_mesh_with_pack(&asset.mesh);
+    let output_asset = build_packed_fallback_atlas(&asset, &plan.charts, &plan.pack);
 
-    write_obj_bundle(&asset, &output_obj);
+    write_obj_bundle(&output_asset, &output_obj);
 
-    let neural_charts = charts
+    let neural_charts = plan
+        .charts
         .iter()
         .filter(|chart| matches!(chart.kind, neuraluv_core::ChartKind::NeuralCandidate))
         .count();
-    let fallback_charts = charts
+    let fallback_charts = plan
+        .charts
         .iter()
         .filter(|chart| {
             matches!(
@@ -225,17 +229,17 @@ fn unwrap_path(args: &[String]) {
     let json = unwrap_json(
         input_path,
         &output_obj,
-        charts.len(),
+        plan.charts.len(),
         neural_charts,
         fallback_charts,
-        coverage.to_json(),
-        report.to_json(),
+        plan.coverage.to_json(),
+        plan.report.to_json(),
     );
     emit_output(&json, &output);
     if !output.json {
         println!("wrote: {output_obj}");
-        println!("status: {:?}", report.status);
-        println!("coverage_ratio: {:.6}", coverage.coverage_ratio());
+        println!("status: {:?}", plan.report.status);
+        println!("coverage_ratio: {:.6}", plan.coverage.coverage_ratio());
     }
 }
 

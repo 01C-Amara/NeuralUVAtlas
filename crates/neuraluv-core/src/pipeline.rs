@@ -75,12 +75,25 @@ pub struct ProductionPipeline {
     pub config: ProductionConfig,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProductionPlan {
+    pub charts: Vec<Chart>,
+    pub coverage: CoverageSummary,
+    pub report: PipelineReport,
+    pub pack: crate::pack::AtlasPack,
+}
+
 impl ProductionPipeline {
     pub fn new(config: ProductionConfig) -> Self {
         Self { config }
     }
 
     pub fn plan_mesh(&self, mesh: &Mesh) -> (Vec<Chart>, CoverageSummary, PipelineReport) {
+        let plan = self.plan_mesh_with_pack(mesh);
+        (plan.charts, plan.coverage, plan.report)
+    }
+
+    pub fn plan_mesh_with_pack(&self, mesh: &Mesh) -> ProductionPlan {
         let topology = TopologyValidator::default().validate(mesh);
         let mut report = PipelineReport::ok(mesh.faces.len(), mesh.faces.len());
 
@@ -203,6 +216,11 @@ impl ProductionPipeline {
             },
         ));
 
-        (charts, coverage, report)
+        ProductionPlan {
+            charts,
+            coverage,
+            report,
+            pack,
+        }
     }
 }

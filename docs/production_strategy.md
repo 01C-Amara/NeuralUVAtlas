@@ -50,11 +50,13 @@ Reproduce the paper's 25-asset Amara pilot with a native packer and the same val
 - `neuraluv-core::uv`: loop-level signed-area UV validity metrics with separate missing, invalid-index, non-finite, zero-area, and flipped-face counts.
 - `neuraluv-core::chart`: chart records and quality summaries.
 - `neuraluv-core::pack`: deterministic padded max-rects packer with 90-degree rotation, occupancy, overlap, and out-of-bounds validation; the older shelf packer remains as a simple baseline.
-- `neuraluv-core::pipeline`: first component-aware production-planning skeleton with fallback accounting.
+- `neuraluv-core::atlas`: deterministic packed fallback atlas UV generation used as the writeback path until neural chart solves are integrated.
+- `neuraluv-core::pipeline`: component-aware production-planning skeleton with fallback accounting and packed-island output.
 - `fixtures/`: regression fixtures for non-manifold fallback, missing loop UVs, flipped loop UVs, and simple valid OBJ smoke tests.
-- `neuraluv-cli`: demo, validation, configurable planning, atlas sizing, canonical OBJ/MTL export, native unwrap shell, and machine-readable JSON reports.
+- `neuraluv-cli`: demo, validation, configurable planning, atlas sizing, canonical OBJ/MTL export, native unwrap with packed loop-UV writeback, and machine-readable JSON reports.
 
 ## Next Native Milestones
 
 1. Add polygon outlines and polygon-aware packing on top of the max-rects backend.
-2. Add reduced fixtures from the 25-asset Amara pilot and the five xatlas-cut failures as soon as they can be redistributed safely.
+2. Replace deterministic fallback atlas generation with neural/classical per-chart solve backends.
+3. Add reduced fixtures from the 25-asset Amara pilot and the five xatlas-cut failures as soon as they can be redistributed safely.
