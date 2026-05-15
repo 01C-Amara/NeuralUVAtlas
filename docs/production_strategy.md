@@ -47,7 +47,7 @@ Reproduce the paper's 25-asset Amara pilot with a native packer and the same val
 - `neuraluv-core::io::obj`: dependency-free OBJ loading/writing with fan triangulation, material-name tracking, loop-level texture-coordinate/normal preservation, and OBJ/MTL export.
 - `neuraluv-core::io::gltf`: GLTF/GLB triangle-primitive ingest with scene/node transforms, positions, first UV set, inverse-transpose transformed normals, and material-name tracking.
 - `neuraluv-core::topology`: boundary, non-manifold, degenerate-face, and component counts.
-- `neuraluv-core::uv`: signed-area UV validity metrics.
+- `neuraluv-core::uv`: loop-level signed-area UV validity metrics with separate missing, invalid-index, non-finite, zero-area, and flipped-face counts.
 - `neuraluv-core::chart`: chart records and quality summaries.
 - `neuraluv-core::pack`: deterministic padded shelf packer placeholder with overlap/out-of-bounds validation.
 - `neuraluv-core::pipeline`: first component-aware production-planning skeleton with fallback accounting.
@@ -55,6 +55,5 @@ Reproduce the paper's 25-asset Amara pilot with a native packer and the same val
 
 ## Next Native Milestones
 
-1. Add robust loop-level UV validation matching the paper's Blender evaluation.
-2. Upgrade shelf packing to polygonal packing with occupancy and overlap checks.
-3. Add regression fixtures from the 25-asset Amara pilot and the five xatlas-cut failures.
+1. Upgrade shelf packing to polygonal packing with occupancy and overlap checks.
+2. Add regression fixtures from the 25-asset Amara pilot and the five xatlas-cut failures.

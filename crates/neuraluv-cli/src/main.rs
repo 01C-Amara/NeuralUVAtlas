@@ -101,6 +101,9 @@ fn validate_path(args: &[String]) {
             println!("uv_faces: {}", uv_metrics.face_count);
             println!("uv_flipped_triangles: {}", uv_metrics.flipped_triangles);
             println!("uv_zero_area_triangles: {}", uv_metrics.zero_area_triangles);
+            println!("uv_missing_faces: {}", uv_metrics.missing_uv_faces);
+            println!("uv_invalid_indices: {}", uv_metrics.invalid_uv_indices);
+            println!("uv_non_finite: {}", uv_metrics.non_finite_uvs);
         }
     }
 }
