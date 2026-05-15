@@ -53,7 +53,7 @@ Reproduce the paper's 25-asset Amara pilot with a native packer and the same val
 - `neuraluv-core::atlas`: deterministic packed atlas UV generation with chart-level planar projection for valid charts, per-face fallback for charts that fail local projection validity, and writeback diagnostics.
 - `neuraluv-core::pipeline`: component-aware production-planning skeleton with fallback accounting and packed-island output.
 - `fixtures/`: regression fixtures for non-manifold fallback, missing loop UVs, flipped loop UVs, and simple valid OBJ smoke tests.
-- `neuraluv-cli`: demo, validation, configurable planning, atlas sizing, canonical OBJ/MTL export, native unwrap with packed loop-UV writeback, and machine-readable JSON reports.
+- `neuraluv-cli`: demo, validation, configurable planning, atlas sizing, canonical OBJ/MTL export, native unwrap with packed loop-UV writeback, strict CI-friendly exits, and machine-readable JSON reports.
 
 ## Next Native Milestones
 

@@ -30,14 +30,14 @@ fn print_help() {
     println!("  help           Show this message");
     println!("  validate-demo  Run topology validation on a built-in square mesh");
     println!("  plan-demo      Run the production planning skeleton on a built-in mesh");
-    println!("  validate MESH [--json] [--report PATH]");
+    println!("  validate MESH [--json] [--report PATH] [--strict]");
     println!("                 Validate an OBJ, GLTF, or GLB mesh");
     println!("  plan MESH [--min-chart-faces N] [--atlas-width F] [--atlas-height F]");
     println!("           [--padding F] [--no-rotate] [--no-fallback] [--json] [--report PATH]");
     println!("                 Plan chart/fallback coverage for an OBJ, GLTF, or GLB mesh");
     println!("  export-obj MESH OUT.obj");
     println!("                 Export canonical OBJ with loop UVs, normals, and materials");
-    println!("  unwrap MESH --out OUT.obj [--json] [--report PATH]");
+    println!("  unwrap MESH --out OUT.obj [--json] [--report PATH] [--strict]");
     println!("                 Run native planning/packing validation and write OBJ/MTL output");
 }
 
@@ -78,6 +78,11 @@ fn validate_path(args: &[String]) {
     let report = TopologyValidator::default().validate(&asset.mesh);
     let uv_metrics = (!asset.face_texcoords.is_empty())
         .then(|| UvMetrics::evaluate_loop_uvs(&asset.face_texcoords, &asset.texcoords, 1.0e-12));
+    let strict_ok = report.is_usable_for_charting()
+        && uv_metrics
+            .as_ref()
+            .map(UvMetrics::is_locally_valid)
+            .unwrap_or(true);
 
     if output.json || output.report_path.is_some() {
         let json = validation_json(
@@ -109,6 +114,9 @@ fn validate_path(args: &[String]) {
             println!("uv_invalid_indices: {}", uv_metrics.invalid_uv_indices);
             println!("uv_non_finite: {}", uv_metrics.non_finite_uvs);
         }
+    }
+    if output.strict && !strict_ok {
+        std::process::exit(1);
     }
 }
 
@@ -249,6 +257,12 @@ fn unwrap_path(args: &[String]) {
         println!("status: {:?}", plan.report.status);
         println!("coverage_ratio: {:.6}", plan.coverage.coverage_ratio());
         println!("output_uv_valid: {}", output_uv_metrics.is_locally_valid());
+    }
+    if output.strict
+        && (!output_uv_metrics.is_locally_valid()
+            || matches!(plan.report.status, neuraluv_core::StageStatus::Failed))
+    {
+        std::process::exit(1);
     }
 }
 
@@ -400,6 +414,10 @@ fn parse_unwrap_args(args: &[String]) -> Result<(ProductionConfig, String, Outpu
                 output.json = true;
                 i += 1;
             }
+            "--strict" => {
+                output.strict = true;
+                i += 1;
+            }
             "--report" => {
                 output.report_path = Some(
                     args.get(i + 1)
@@ -419,6 +437,7 @@ fn parse_unwrap_args(args: &[String]) -> Result<(ProductionConfig, String, Outpu
 #[derive(Debug, Clone, Default)]
 struct OutputOptions {
     json: bool,
+    strict: bool,
     report_path: Option<String>,
 }
 
@@ -429,6 +448,10 @@ fn parse_output_options(args: &[String]) -> Result<OutputOptions, String> {
         match args[i].as_str() {
             "--json" => {
                 output.json = true;
+                i += 1;
+            }
+            "--strict" => {
+                output.strict = true;
                 i += 1;
             }
             "--report" => {
