@@ -44,8 +44,9 @@ The intended split is therefore:
    - Recut invalid or low-quality charts around bad determinant regions.
 
 3. Parameterization backend
-   - Start with classical fast local-global solvers for production throughput.
-   - Keep neural chart solving as an optional high-validity refinement path.
+   - Use explicit solver modes instead of hidden fallback behavior.
+   - Start with native classical projection/fallback for production throughput.
+   - Keep the paper neural chart solver behind an external adapter contract.
    - Always expose per-chart metrics: flips, determinant, conformal stretch, area distortion.
 
 4. Production packing
@@ -76,6 +77,12 @@ neuraluv plan-demo
 neuraluv validate mesh.obj
 neuraluv validate mesh.glb --json
 neuraluv unwrap mesh.glb --out atlas.obj --json --report report.json
+neuraluv unwrap mesh.obj --out atlas.obj --solver classic --strict
+neuraluv unwrap mesh.obj --out atlas.obj --solver per-face --strict
+neuraluv unwrap chart.obj --out neural.obj --solver paper-neural \
+  --paper-runner ../NeuralUVReparameterization/scripts/paper_neural_solver_adapter.py \
+  --external-arg --iterations --external-arg 500 --external-arg --device --external-arg cuda \
+  --strict
 neuraluv validate atlas.obj --strict
 neuraluv plan mesh.obj
 neuraluv plan mesh.obj --min-chart-faces 32 --atlas-width 1 --atlas-height 1 --padding 0.004
@@ -84,7 +91,16 @@ neuraluv plan mesh.obj --json --report plan.json
 neuraluv export-obj mesh.glb canonical.obj   # also writes canonical.mtl
 ```
 
-The OBJ path is intentionally minimal at this stage: triangular and polygonal faces are supported, polygons are fan-triangulated, material names are recorded from `usemtl`, and texture coordinates plus normals are preserved per face corner for downstream loop-level validation/export. `export-obj` writes both a canonical OBJ and a simple MTL sidecar. `unwrap` runs native topology planning, chart-level planar projection where valid, per-face fallback where needed, max-rects packing, and writes fresh packed loop UVs to OBJ/MTL. GLTF/GLB ingest supports triangle primitives with scene/node transforms, positions, first UV set, normals, and material names.
+The OBJ path is intentionally minimal at this stage: triangular and polygonal faces are supported, polygons are fan-triangulated, material names are recorded from `usemtl`, and texture coordinates plus normals are preserved per face corner for downstream loop-level validation/export. `export-obj` writes both a canonical OBJ and a simple MTL sidecar. `unwrap` runs topology planning, max-rects packing, and one of the explicit solver modes below, then validates the generated loop UVs before returning.
+
+Solver modes:
+
+- `auto`: native chart-level planar projection where valid, per-face fallback where needed.
+- `classic` / `planar`: native classical chart projection with per-face fallback on projection failure.
+- `per-face`: deterministic full-coverage fallback, useful for validity debugging and pathological fragments.
+- `paper-neural`: calls an external executable with `--input` and `--output`; the adapter in `../NeuralUVReparameterization/scripts/paper_neural_solver_adapter.py` runs the SIREN/Tutte paper method and writes an OBJ with UVs. Repeated `--external-arg VALUE` entries are forwarded before `--input/--output`.
+
+GLTF/GLB ingest supports triangle primitives with scene/node transforms, positions, first UV set, normals, and material names.
 
 ## Relationship To The Paper Repo
 

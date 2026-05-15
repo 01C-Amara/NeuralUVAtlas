@@ -13,7 +13,15 @@ pub fn build_packed_fallback_atlas(
     charts: &[Chart],
     pack: &AtlasPack,
 ) -> MeshAsset {
-    build_packed_atlas_with_report(input, charts, pack).0
+    build_packed_atlas_with_options_and_report(
+        input,
+        charts,
+        pack,
+        AtlasBuildOptions {
+            solver: AtlasSolverBackend::PerFace,
+        },
+    )
+    .0
 }
 
 pub fn build_packed_atlas(input: &MeshAsset, charts: &[Chart], pack: &AtlasPack) -> MeshAsset {
@@ -21,7 +29,31 @@ pub fn build_packed_atlas(input: &MeshAsset, charts: &[Chart], pack: &AtlasPack)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AtlasSolverBackend {
+    #[default]
+    Auto,
+    ClassicPlanar,
+    PerFace,
+}
+
+impl AtlasSolverBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::ClassicPlanar => "classic-planar",
+            Self::PerFace => "per-face",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AtlasBuildOptions {
+    pub solver: AtlasSolverBackend,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AtlasBuildReport {
+    pub solver: AtlasSolverBackend,
     pub projected_charts: usize,
     pub per_face_fallback_charts: usize,
     pub projection_failed_charts: usize,
@@ -34,6 +66,7 @@ impl AtlasBuildReport {
         format!(
             concat!(
                 "{{",
+                "\"solver\":\"{}\",",
                 "\"projected_charts\":{},",
                 "\"per_face_fallback_charts\":{},",
                 "\"projection_failed_charts\":{},",
@@ -41,6 +74,7 @@ impl AtlasBuildReport {
                 "\"written_faces\":{}",
                 "}}"
             ),
+            self.solver.as_str(),
             self.projected_charts,
             self.per_face_fallback_charts,
             self.projection_failed_charts,
@@ -55,10 +89,22 @@ pub fn build_packed_atlas_with_report(
     charts: &[Chart],
     pack: &AtlasPack,
 ) -> (MeshAsset, AtlasBuildReport) {
+    build_packed_atlas_with_options_and_report(input, charts, pack, AtlasBuildOptions::default())
+}
+
+pub fn build_packed_atlas_with_options_and_report(
+    input: &MeshAsset,
+    charts: &[Chart],
+    pack: &AtlasPack,
+    options: AtlasBuildOptions,
+) -> (MeshAsset, AtlasBuildReport) {
     let mut output = input.clone();
     output.texcoords.clear();
     output.face_texcoords = vec![None; output.mesh.faces.len()];
-    let mut report = AtlasBuildReport::default();
+    let mut report = AtlasBuildReport {
+        solver: options.solver,
+        ..AtlasBuildReport::default()
+    };
 
     let packed_by_id = pack
         .islands
@@ -71,16 +117,18 @@ pub fn build_packed_atlas_with_report(
             report.skipped_charts += 1;
             continue;
         };
-        let projected = if matches!(chart.kind, ChartKind::PerFaceFallback) {
-            false
-        } else {
-            assign_projected_chart(&mut output, chart, island)
+        let should_project = match options.solver {
+            AtlasSolverBackend::Auto | AtlasSolverBackend::ClassicPlanar => {
+                !matches!(chart.kind, ChartKind::PerFaceFallback)
+            }
+            AtlasSolverBackend::PerFace => false,
         };
+        let projected = should_project && assign_projected_chart(&mut output, chart, island);
         if projected {
             report.projected_charts += 1;
             report.written_faces += chart.face_indices.len();
         } else {
-            if !matches!(chart.kind, ChartKind::PerFaceFallback) {
+            if should_project {
                 report.projection_failed_charts += 1;
             }
             let written_faces = assign_per_face_cells(&mut output, chart, island);
@@ -382,5 +430,48 @@ mod tests {
         assert_eq!(report.per_face_fallback_charts, 1);
         assert_eq!(report.projection_failed_charts, 0);
         assert_eq!(report.written_faces, 1);
+    }
+
+    #[test]
+    fn per_face_solver_bypasses_classic_projection() {
+        let input = MeshAsset::new(Mesh::new(
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+            ],
+            vec![Face([0, 1, 2]), Face([1, 3, 2])],
+        ));
+        let charts = vec![Chart::new(0, ChartKind::NeuralCandidate, vec![0, 1])];
+        let pack = AtlasPack {
+            islands: vec![PackedIsland {
+                id: 0,
+                offset: Vec2::new(0.0, 0.0),
+                size: Vec2::new(1.0, 1.0),
+                rotated: false,
+            }],
+            failed_islands: Vec::new(),
+            atlas_width: 1.0,
+            atlas_height: 1.0,
+            occupancy: 1.0,
+        };
+
+        let (output, report) = build_packed_atlas_with_options_and_report(
+            &input,
+            &charts,
+            &pack,
+            AtlasBuildOptions {
+                solver: AtlasSolverBackend::PerFace,
+            },
+        );
+        let metrics =
+            UvMetrics::evaluate_loop_uvs(&output.face_texcoords, &output.texcoords, 1.0e-12);
+
+        assert_eq!(report.solver, AtlasSolverBackend::PerFace);
+        assert_eq!(report.projected_charts, 0);
+        assert_eq!(report.per_face_fallback_charts, 1);
+        assert_eq!(output.texcoords.len(), 6);
+        assert!(metrics.is_locally_valid());
     }
 }

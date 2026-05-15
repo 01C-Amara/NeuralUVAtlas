@@ -11,8 +11,8 @@ pub mod topology;
 pub mod uv;
 
 pub use atlas::{
-    build_packed_atlas, build_packed_atlas_with_report, build_packed_fallback_atlas,
-    AtlasBuildReport,
+    build_packed_atlas, build_packed_atlas_with_options_and_report, build_packed_atlas_with_report,
+    build_packed_fallback_atlas, AtlasBuildOptions, AtlasBuildReport, AtlasSolverBackend,
 };
 pub use chart::{Chart, ChartKind, ChartQuality};
 pub use io::{

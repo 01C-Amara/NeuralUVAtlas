@@ -1,9 +1,9 @@
 use neuraluv_core::{
-    build_packed_atlas_with_report, escape_json, load_mesh_asset, write_mtl_asset,
-    write_obj_asset_with_mtl, Face, Mesh, ProductionConfig, ProductionPipeline, TopologyValidator,
-    UvMetrics, Vec3,
+    build_packed_atlas_with_options_and_report, escape_json, load_mesh_asset, write_mtl_asset,
+    write_obj_asset_with_mtl, AtlasBuildOptions, AtlasSolverBackend, Face, Mesh, ProductionConfig,
+    ProductionPipeline, TopologyValidator, UvMetrics, Vec3,
 };
-use std::{fs, path::Path};
+use std::{fs, path::Path, process::Command};
 
 fn main() {
     let args = std::env::args().collect::<Vec<_>>();
@@ -37,8 +37,11 @@ fn print_help() {
     println!("                 Plan chart/fallback coverage for an OBJ, GLTF, or GLB mesh");
     println!("  export-obj MESH OUT.obj");
     println!("                 Export canonical OBJ with loop UVs, normals, and materials");
-    println!("  unwrap MESH --out OUT.obj [--json] [--report PATH] [--strict]");
-    println!("                 Run native planning/packing validation and write OBJ/MTL output");
+    println!("  unwrap MESH --out OUT.obj [--solver auto|classic|per-face|paper-neural]");
+    println!("           [--paper-runner PATH] [--external-arg VALUE] [--json] [--report PATH] [--strict]");
+    println!(
+        "                 Run planning/packing, write OBJ/MTL output, and validate generated UVs"
+    );
 }
 
 fn validate_demo() {
@@ -204,7 +207,7 @@ fn unwrap_path(args: &[String]) {
         eprintln!("unwrap requires an input OBJ, GLTF, or GLB path");
         std::process::exit(2);
     };
-    let (config, output_obj, output) = parse_unwrap_args(&args[1..]).unwrap_or_else(|err| {
+    let (config, output_obj, options) = parse_unwrap_args(&args[1..]).unwrap_or_else(|err| {
         eprintln!("{err}");
         std::process::exit(2);
     });
@@ -215,8 +218,51 @@ fn unwrap_path(args: &[String]) {
     });
     let pipeline = ProductionPipeline::new(config);
     let plan = pipeline.plan_mesh_with_pack(&asset.mesh);
+    if let Some(external) = &options.external_solver {
+        run_external_solver(input_path, &output_obj, external);
+        let output_asset = load_mesh_asset(&output_obj).unwrap_or_else(|err| {
+            eprintln!("external solver wrote an unreadable OBJ: {err}");
+            std::process::exit(1);
+        });
+        let output_uv_metrics = UvMetrics::evaluate_loop_uvs(
+            &output_asset.face_texcoords,
+            &output_asset.texcoords,
+            1.0e-12,
+        );
+        let neural_charts = count_neural_charts(&plan.charts);
+        let fallback_charts = count_fallback_charts(&plan.charts);
+        let json = unwrap_external_json(
+            input_path,
+            &output_obj,
+            external.solver_name.as_str(),
+            &external.command,
+            &external.extra_args,
+            plan.charts.len(),
+            neural_charts,
+            fallback_charts,
+            plan.coverage.to_json(),
+            plan.report.to_json(),
+            output_uv_metrics.to_json(),
+        );
+        emit_output(&json, &options.output);
+        if !options.output.json {
+            println!("wrote: {output_obj}");
+            println!("solver: {}", external.solver_name);
+            println!("status: {:?}", plan.report.status);
+            println!("coverage_ratio: {:.6}", plan.coverage.coverage_ratio());
+            println!("output_uv_valid: {}", output_uv_metrics.is_locally_valid());
+        }
+        if options.output.strict
+            && (!output_uv_metrics.is_locally_valid()
+                || matches!(plan.report.status, neuraluv_core::StageStatus::Failed))
+        {
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let (output_asset, atlas_report) =
-        build_packed_atlas_with_report(&asset, &plan.charts, &plan.pack);
+        build_packed_atlas_with_options_and_report(&asset, &plan.charts, &plan.pack, options.atlas);
     let output_uv_metrics = UvMetrics::evaluate_loop_uvs(
         &output_asset.face_texcoords,
         &output_asset.texcoords,
@@ -225,21 +271,8 @@ fn unwrap_path(args: &[String]) {
 
     write_obj_bundle(&output_asset, &output_obj);
 
-    let neural_charts = plan
-        .charts
-        .iter()
-        .filter(|chart| matches!(chart.kind, neuraluv_core::ChartKind::NeuralCandidate))
-        .count();
-    let fallback_charts = plan
-        .charts
-        .iter()
-        .filter(|chart| {
-            matches!(
-                chart.kind,
-                neuraluv_core::ChartKind::PcaFallback | neuraluv_core::ChartKind::PerFaceFallback
-            )
-        })
-        .count();
+    let neural_charts = count_neural_charts(&plan.charts);
+    let fallback_charts = count_fallback_charts(&plan.charts);
     let json = unwrap_json(
         input_path,
         &output_obj,
@@ -251,17 +284,68 @@ fn unwrap_path(args: &[String]) {
         atlas_report.to_json(),
         output_uv_metrics.to_json(),
     );
-    emit_output(&json, &output);
-    if !output.json {
+    emit_output(&json, &options.output);
+    if !options.output.json {
         println!("wrote: {output_obj}");
         println!("status: {:?}", plan.report.status);
         println!("coverage_ratio: {:.6}", plan.coverage.coverage_ratio());
         println!("output_uv_valid: {}", output_uv_metrics.is_locally_valid());
     }
-    if output.strict
+    if options.output.strict
         && (!output_uv_metrics.is_locally_valid()
             || matches!(plan.report.status, neuraluv_core::StageStatus::Failed))
     {
+        std::process::exit(1);
+    }
+}
+
+fn count_neural_charts(charts: &[neuraluv_core::Chart]) -> usize {
+    charts
+        .iter()
+        .filter(|chart| matches!(chart.kind, neuraluv_core::ChartKind::NeuralCandidate))
+        .count()
+}
+
+fn count_fallback_charts(charts: &[neuraluv_core::Chart]) -> usize {
+    charts
+        .iter()
+        .filter(|chart| {
+            matches!(
+                chart.kind,
+                neuraluv_core::ChartKind::PcaFallback | neuraluv_core::ChartKind::PerFaceFallback
+            )
+        })
+        .count()
+}
+
+fn run_external_solver(input_path: &str, output_path: &str, external: &ExternalSolverOptions) {
+    let output = Command::new(&external.command)
+        .args(&external.extra_args)
+        .arg("--input")
+        .arg(input_path)
+        .arg("--output")
+        .arg(output_path)
+        .output()
+        .unwrap_or_else(|err| {
+            eprintln!(
+                "failed to run {} solver '{}': {err}",
+                external.solver_name, external.command
+            );
+            std::process::exit(1);
+        });
+    if !output.status.success() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        eprintln!(
+            "{} solver '{}' exited with status {}",
+            external.solver_name, external.command, output.status
+        );
+        if !stdout.trim().is_empty() {
+            eprintln!("--- solver stdout ---\n{stdout}");
+        }
+        if !stderr.trim().is_empty() {
+            eprintln!("--- solver stderr ---\n{stderr}");
+        }
         std::process::exit(1);
     }
 }
@@ -351,10 +435,11 @@ fn parse_plan_args(args: &[String]) -> Result<(ProductionConfig, OutputOptions),
     Ok((config, output))
 }
 
-fn parse_unwrap_args(args: &[String]) -> Result<(ProductionConfig, String, OutputOptions), String> {
+fn parse_unwrap_args(args: &[String]) -> Result<(ProductionConfig, String, UnwrapOptions), String> {
     let mut config = ProductionConfig::default();
     let mut output_obj = None;
-    let mut output = OutputOptions::default();
+    let mut options = UnwrapOptions::default();
+    let mut solver_name = "auto".to_string();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -411,19 +496,62 @@ fn parse_unwrap_args(args: &[String]) -> Result<(ProductionConfig, String, Outpu
                 i += 1;
             }
             "--json" => {
-                output.json = true;
+                options.output.json = true;
                 i += 1;
             }
             "--strict" => {
-                output.strict = true;
+                options.output.strict = true;
                 i += 1;
             }
             "--report" => {
-                output.report_path = Some(
+                options.output.report_path = Some(
                     args.get(i + 1)
                         .ok_or_else(|| "--report requires a path".to_string())?
                         .clone(),
                 );
+                i += 2;
+            }
+            "--solver" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--solver requires a value".to_string())?;
+                options.atlas.solver = parse_native_solver(value)?;
+                solver_name = value.clone();
+                if let Some(external) = &mut options.external_solver {
+                    external.solver_name = solver_name.clone();
+                }
+                i += 2;
+            }
+            "--paper-runner" | "--external-solver" => {
+                let extra_args = options
+                    .external_solver
+                    .take()
+                    .map(|external| external.extra_args)
+                    .unwrap_or_default();
+                options.external_solver = Some(ExternalSolverOptions {
+                    solver_name: solver_name.clone(),
+                    command: args
+                        .get(i + 1)
+                        .ok_or_else(|| format!("{} requires a path", args[i]))?
+                        .clone(),
+                    extra_args,
+                });
+                i += 2;
+            }
+            "--external-arg" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--external-arg requires a value".to_string())?
+                    .clone();
+                options
+                    .external_solver
+                    .get_or_insert_with(|| ExternalSolverOptions {
+                        solver_name: solver_name.clone(),
+                        command: String::new(),
+                        extra_args: Vec::new(),
+                    })
+                    .extra_args
+                    .push(value);
                 i += 2;
             }
             other => return Err(format!("unknown unwrap option: {other}")),
@@ -431,7 +559,61 @@ fn parse_unwrap_args(args: &[String]) -> Result<(ProductionConfig, String, Outpu
     }
 
     let output_obj = output_obj.ok_or_else(|| "unwrap requires --out OUT.obj".to_string())?;
-    Ok((config, output_obj, output))
+    if matches!(solver_name.as_str(), "paper-neural" | "neural" | "external")
+        && options.external_solver.is_none()
+    {
+        return Err(format!(
+            "--solver {solver_name} requires --paper-runner PATH or --external-solver PATH"
+        ));
+    }
+    if options
+        .external_solver
+        .as_ref()
+        .map(|external| external.command.is_empty())
+        .unwrap_or(false)
+    {
+        return Err(
+            "--external-arg must be used with --paper-runner PATH or --external-solver PATH"
+                .to_string(),
+        );
+    }
+    Ok((config, output_obj, options))
+}
+
+fn parse_native_solver(value: &str) -> Result<AtlasSolverBackend, String> {
+    match value {
+        "auto" => Ok(AtlasSolverBackend::Auto),
+        "classic" | "classic-planar" | "planar" => Ok(AtlasSolverBackend::ClassicPlanar),
+        "per-face" | "fallback" => Ok(AtlasSolverBackend::PerFace),
+        "paper-neural" | "neural" | "external" => Ok(AtlasSolverBackend::Auto),
+        other => Err(format!(
+            "unknown solver '{other}' (expected auto, classic, per-face, or paper-neural)"
+        )),
+    }
+}
+
+#[derive(Debug, Clone)]
+struct UnwrapOptions {
+    output: OutputOptions,
+    atlas: AtlasBuildOptions,
+    external_solver: Option<ExternalSolverOptions>,
+}
+
+impl Default for UnwrapOptions {
+    fn default() -> Self {
+        Self {
+            output: OutputOptions::default(),
+            atlas: AtlasBuildOptions::default(),
+            external_solver: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ExternalSolverOptions {
+    solver_name: String,
+    command: String,
+    extra_args: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -571,6 +753,53 @@ fn unwrap_json(
         coverage_json,
         pipeline_json,
         atlas_report_json,
+        output_uv_metrics_json
+    )
+}
+
+fn unwrap_external_json(
+    input_path: &str,
+    output_path: &str,
+    solver_name: &str,
+    external_command: &str,
+    external_args: &[String],
+    charts: usize,
+    neural_charts: usize,
+    fallback_charts: usize,
+    coverage_json: String,
+    pipeline_json: String,
+    output_uv_metrics_json: String,
+) -> String {
+    format!(
+        concat!(
+            "{{",
+            "\"input_path\":\"{}\",",
+            "\"output_path\":\"{}\",",
+            "\"solver\":\"{}\",",
+            "\"external_solver\":\"{}\",",
+            "\"external_args\":[{}],",
+            "\"charts\":{},",
+            "\"neural_charts\":{},",
+            "\"fallback_charts\":{},",
+            "\"coverage\":{},",
+            "\"pipeline\":{}",
+            ",\"output_uv_metrics\":{}",
+            "}}"
+        ),
+        escape_json(input_path),
+        escape_json(output_path),
+        escape_json(solver_name),
+        escape_json(external_command),
+        external_args
+            .iter()
+            .map(|arg| format!("\"{}\"", escape_json(arg)))
+            .collect::<Vec<_>>()
+            .join(","),
+        charts,
+        neural_charts,
+        fallback_charts,
+        coverage_json,
+        pipeline_json,
         output_uv_metrics_json
     )
 }
