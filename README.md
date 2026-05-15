@@ -52,7 +52,9 @@ Implemented today:
 
 Not production-complete yet:
 
-- No automatic seam cutting for closed meshes into high-quality disk charts.
+- True optimal seam placement for closed/high-genus meshes is still the big
+  remaining production piece. The current closed-component behavior is
+  conservative fallback, not optimal seam selection.
 - No robust mesh repair/remeshing for arbitrary generated fragments beyond
   conservative validation and fallback.
 - No exact polygon collision packing, mip dilation, or material-group scale
@@ -60,9 +62,9 @@ Not production-complete yet:
   core, and `plan`/`unwrap` can request UDIM tile grids.
 - `neural-native` is a native SIREN warm-start fitter against the validated
   harmonic target with low-frequency Laplacian features and a stable-Dirichlet
-  acceptance gate; it is not yet a full native port of the paper optimizer with
-  generalized LBO/mass-matrix eigenfeatures and Dirichlet-gradient
-  optimization.
+  acceptance gate. Native paper parity is closer, but not full: the native path
+  now has Laplacian features and stable Dirichlet gating, not full
+  LBO/mass-matrix Dirichlet-gradient optimization.
 - Output writing is OBJ/MTL, embedded-buffer `.gltf`, and binary `.glb`.
 - PLY/STL ingest is not implemented yet.
 - The Amara/Thingi regression assets are not bundled in this repo.
@@ -273,7 +275,8 @@ the basic unwrap/write/validate loop.
    current planner now detects no-boundary components and conservatively routes
    them to per-face fallback. Production still needs real disk-chart extraction,
    seam scoring, recutting around bad determinant regions, and retry/split logic
-   for low-quality charts.
+   for low-quality charts. True optimal seam placement for closed/high-genus
+   meshes remains the largest unfinished production layer.
 
 3. Full native paper-method parity
 
@@ -289,10 +292,11 @@ the basic unwrap/write/validate loop.
    - injectivity schedule and flip rejection/backtracking,
    - parity tests against the Python adapter on compact charts.
 
-   Native `neural-native` already has small-chart Laplacian features and a
-   stable Symmetric Dirichlet scoring gate for accepting/rejecting the SIREN
-   fit; the missing piece is optimizing that loss directly with the full
-   LBO-conditioned paper architecture.
+   Native paper parity is closer, but not full: `neural-native` now has
+   small-chart Laplacian features and a stable Symmetric Dirichlet scoring gate
+   for accepting/rejecting the SIREN fit, not full LBO/mass-matrix
+   Dirichlet-gradient optimization. The missing piece is optimizing that loss
+   directly with the full LBO-conditioned paper architecture.
 
 4. Production packing
 
