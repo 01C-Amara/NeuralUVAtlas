@@ -1,8 +1,8 @@
 use neuraluv_core::{
     build_packed_atlas_with_options_and_report, escape_json, load_mesh_asset, repair_asset,
-    write_gltf_asset, write_mtl_asset, write_obj_asset_with_mtl, AtlasBuildOptions,
-    AtlasSolverBackend, Face, Mesh, ProductionConfig, ProductionPipeline, RepairOptions,
-    RepairReport, TopologyValidator, UvMetrics, UvQualityMetrics, Vec3,
+    write_glb_asset, write_gltf_asset, write_mtl_asset, write_obj_asset_with_mtl,
+    AtlasBuildOptions, AtlasSolverBackend, Face, Mesh, ProductionConfig, ProductionPipeline,
+    RepairOptions, RepairReport, TopologyValidator, UvMetrics, UvQualityMetrics, Vec3,
 };
 use std::{fs, path::Path, process::Command};
 
@@ -17,6 +17,7 @@ fn main() {
         Some("repair") => repair_path(&args[2..]),
         Some("export-obj") => export_obj_path(&args[2..]),
         Some("export-gltf") => export_gltf_path(&args[2..]),
+        Some("export-glb") => export_glb_path(&args[2..]),
         Some("unwrap") => unwrap_path(&args[2..]),
         Some(other) => {
             eprintln!("unknown command: {other}");
@@ -42,6 +43,8 @@ fn print_help() {
     println!("                 Export canonical OBJ with loop UVs, normals, and materials");
     println!("  export-gltf MESH OUT.gltf");
     println!("                 Export embedded-buffer glTF with loop-expanded UVs");
+    println!("  export-glb MESH OUT.glb");
+    println!("                 Export binary GLB with loop-expanded UVs");
     println!("  repair MESH OUT.obj [--json] [--report PATH]");
     println!("                 Repair exact duplicates, invalid faces, degenerates, and unreferenced vertices");
     println!(
@@ -230,6 +233,31 @@ fn export_gltf_path(args: &[String]) {
         std::process::exit(1);
     });
     fs::write(output_path, write_gltf_asset(&asset)).unwrap_or_else(|err| {
+        eprintln!("failed to write {output_path}: {err}");
+        std::process::exit(1);
+    });
+    println!("wrote: {output_path}");
+}
+
+fn export_glb_path(args: &[String]) {
+    let Some(input_path) = args.first() else {
+        eprintln!("export-glb requires an input OBJ, GLTF, or GLB path");
+        std::process::exit(2);
+    };
+    let Some(output_path) = args.get(1) else {
+        eprintln!("export-glb requires an output GLB path");
+        std::process::exit(2);
+    };
+    if args.len() > 2 {
+        eprintln!("export-glb accepts exactly two paths");
+        std::process::exit(2);
+    }
+
+    let asset = load_mesh_asset(input_path).unwrap_or_else(|err| {
+        eprintln!("{err}");
+        std::process::exit(1);
+    });
+    fs::write(output_path, write_glb_asset(&asset)).unwrap_or_else(|err| {
         eprintln!("failed to write {output_path}: {err}");
         std::process::exit(1);
     });

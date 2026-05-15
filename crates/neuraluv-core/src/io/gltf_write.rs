@@ -5,6 +5,30 @@ use crate::{
 };
 
 pub fn write_gltf_asset(asset: &MeshAsset) -> String {
+    build_gltf_document(asset, true).0
+}
+
+pub fn write_glb_asset(asset: &MeshAsset) -> Vec<u8> {
+    let (json, mut bin) = build_gltf_document(asset, false);
+    let mut json_bytes = json.into_bytes();
+    pad_to_4(&mut json_bytes, b' ');
+    pad_to_4(&mut bin, 0);
+
+    let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+    let mut glb = Vec::with_capacity(total_len);
+    glb.extend_from_slice(&0x4654_6C67_u32.to_le_bytes());
+    glb.extend_from_slice(&2_u32.to_le_bytes());
+    glb.extend_from_slice(&(total_len as u32).to_le_bytes());
+    glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&0x4E4F_534A_u32.to_le_bytes());
+    glb.extend_from_slice(&json_bytes);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&0x004E_4942_u32.to_le_bytes());
+    glb.extend_from_slice(&bin);
+    glb
+}
+
+fn build_gltf_document(asset: &MeshAsset, embed_buffer: bool) -> (String, Vec<u8>) {
     let stream = LoopVertexStream::from_asset(asset);
     let mut bytes = Vec::<u8>::new();
     let positions_offset = bytes.len();
@@ -23,7 +47,6 @@ pub fn write_gltf_asset(asset: &MeshAsset) -> String {
     push_u32(&mut bytes, &stream.indices);
     let indices_len = bytes.len() - indices_offset;
 
-    let encoded = base64_encode(&bytes);
     let (min, max) = bounds3(&stream.positions);
     let has_texcoords = !stream.texcoords.is_empty();
     let has_normals = !stream.normals.is_empty();
@@ -126,7 +149,17 @@ pub fn write_gltf_asset(asset: &MeshAsset) -> String {
         )
     };
 
-    format!(
+    let buffer = if embed_buffer {
+        format!(
+            "{{\"byteLength\":{},\"uri\":\"data:application/octet-stream;base64,{}\"}}",
+            bytes.len(),
+            base64_encode(&bytes)
+        )
+    } else {
+        format!("{{\"byteLength\":{}}}", bytes.len())
+    };
+
+    let json = format!(
         concat!(
             "{{",
             "\"asset\":{{\"version\":\"2.0\",\"generator\":\"NeuralUVAtlas\"}},",
@@ -137,19 +170,25 @@ pub fn write_gltf_asset(asset: &MeshAsset) -> String {
             "\"meshes\":[{{\"primitives\":[{{",
             "\"attributes\":{{{}}},\"indices\":{},\"material\":0,\"mode\":4",
             "}}]}}],",
-            "\"buffers\":[{{\"byteLength\":{},\"uri\":\"data:application/octet-stream;base64,{}\"}}],",
+            "\"buffers\":[{}],",
             "\"bufferViews\":[{}],",
             "\"accessors\":[{}]",
-            "}}\n"
+            "}}"
         ),
         materials,
         attributes,
         indices_accessor,
-        bytes.len(),
-        encoded,
+        buffer,
         buffer_views.join(","),
         accessors.join(",")
-    )
+    );
+    (json, bytes)
+}
+
+fn pad_to_4(bytes: &mut Vec<u8>, value: u8) {
+    while bytes.len() % 4 != 0 {
+        bytes.push(value);
+    }
 }
 
 struct LoopVertexStream {
@@ -273,5 +312,14 @@ mod tests {
         gltf::Gltf::from_slice(text.as_bytes()).unwrap();
         assert!(text.contains("data:application/octet-stream;base64,"));
         assert!(text.contains("\"POSITION\""));
+    }
+
+    #[test]
+    fn writes_parseable_binary_glb() {
+        let asset = load_obj("../../fixtures/simple_quad.obj").unwrap();
+        let bytes = write_glb_asset(&asset);
+        gltf::Gltf::from_slice(&bytes).unwrap();
+        assert_eq!(&bytes[0..4], &0x4654_6C67_u32.to_le_bytes());
+        assert_eq!(&bytes[4..8], &2_u32.to_le_bytes());
     }
 }
