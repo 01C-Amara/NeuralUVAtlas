@@ -1,4 +1,7 @@
-use neuraluv_core::{load_obj, ProductionConfig, ProductionPipeline, TopologyValidator, UvMetrics};
+use neuraluv_core::{
+    load_obj, repair_asset, ProductionConfig, ProductionPipeline, RepairOptions, TopologyValidator,
+    UvMetrics,
+};
 
 #[test]
 fn non_manifold_fragment_routes_to_full_fallback() {
@@ -40,4 +43,56 @@ fn flipped_loop_uvs_are_reported_explicitly() {
     assert_eq!(metrics.flipped_triangles, 1);
     assert_eq!(metrics.missing_uv_faces, 0);
     assert!(!metrics.is_locally_valid());
+}
+
+#[test]
+fn closed_manifold_fixture_routes_to_per_face_fallback() {
+    let asset = load_obj("../../fixtures/closed_tetrahedron.obj").unwrap();
+    let topology = TopologyValidator::default().validate(&asset.mesh);
+    assert_eq!(topology.boundary_edges, 0);
+    assert_eq!(topology.non_manifold_edges, 0);
+
+    let pipeline = ProductionPipeline::new(ProductionConfig {
+        min_chart_faces: 2,
+        allow_fallback: true,
+        ..ProductionConfig::default()
+    });
+    let (charts, coverage, report) = pipeline.plan_mesh(&asset.mesh);
+
+    assert_eq!(charts.len(), asset.mesh.faces.len());
+    assert_eq!(coverage.fallback_faces, asset.mesh.faces.len());
+    assert_eq!(coverage.coverage_ratio(), 1.0);
+    assert!(report
+        .stages
+        .iter()
+        .any(|stage| stage.name == "chart_cutting"
+            && stage
+                .notes
+                .iter()
+                .any(|note| note.contains("closed_components=1"))));
+}
+
+#[test]
+fn synthetic_repair_fixture_is_cleaned_deterministically() {
+    let asset = load_obj("../../fixtures/duplicate_degenerate_repair.obj").unwrap();
+    let (repaired, report) = repair_asset(&asset, RepairOptions::default());
+
+    assert!(report.changed());
+    assert_eq!(report.merged_vertices, 2);
+    assert_eq!(report.removed_invalid_faces, 0);
+    assert_eq!(report.removed_duplicate_index_faces, 2);
+    assert_eq!(report.removed_duplicate_faces, 1);
+    assert_eq!(report.removed_unreferenced_vertices, 1);
+    assert_eq!(repaired.mesh.faces.len(), 1);
+    assert_eq!(repaired.mesh.vertices.len(), 3);
+}
+
+#[test]
+fn multi_material_fixture_preserves_face_materials() {
+    let asset = load_obj("../../fixtures/multi_material_quad.obj").unwrap();
+
+    assert_eq!(asset.material_names, vec!["red", "blue"]);
+    assert_eq!(asset.face_materials, vec![Some(0), Some(1)]);
+    assert_eq!(asset.face_texcoords.len(), 2);
+    assert!(asset.face_texcoords.iter().all(Option::is_some));
 }

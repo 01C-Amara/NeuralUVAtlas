@@ -43,8 +43,9 @@ Implemented today:
 - Strict CI-friendly exits for validation and unwrap commands.
 - C ABI scaffold through `neuraluv-ffi` for validation, repair, and native
   unwrap JSON calls.
-- Regression fixtures for valid OBJ, non-manifold fallback, missing UVs, and
-  flipped UVs.
+- Regression fixtures for valid OBJ, non-manifold fallback, closed-manifold
+  fallback, repair cleanup, sliver geometry, multi-material OBJ, missing UVs,
+  and flipped UVs.
 
 Not production-complete yet:
 
@@ -76,6 +77,11 @@ docs/
 fixtures/
   simple_quad.obj
   non_manifold_fragment.obj
+  closed_tetrahedron.obj
+  duplicate_degenerate_repair.obj
+  sliver_component.obj
+  multi_material_quad.obj
+  multi_material_quad.mtl
   missing_loop_uv.obj
   flipped_loop_uv.obj
 ```
@@ -286,11 +292,11 @@ the basic unwrap/write/validate loop.
 
 6. Regression assets and benchmarks
 
-   Add redistributable reduced fixtures for:
-
-   - the five xatlas-cut failures from the paper,
-   - the 25-asset Amara Spatial pilot categories,
-   - synthetic sliver, tiny-component, closed-manifold, and multi-material cases.
+   Synthetic redistributable fixtures now cover closed-manifold fallback,
+   repair cleanup, sliver geometry, multi-material OBJ, missing UVs, flipped
+   UVs, and non-manifold fallback. Remaining work: add reduced redistributable
+   versions of the five xatlas-cut paper failures and representatives from the
+   25-asset Amara Spatial pilot categories.
 
 7. API/FFI surface
 

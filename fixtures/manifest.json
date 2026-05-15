@@ -15,11 +15,26 @@
     {
       "path": "fixtures/flipped_loop_uv.obj",
       "purpose": "Loop-UV validation fixture with one flipped UV triangle."
+    },
+    {
+      "path": "fixtures/closed_tetrahedron.obj",
+      "purpose": "Closed-manifold synthetic fixture that should route through conservative per-face fallback until native seam cutting is available."
+    },
+    {
+      "path": "fixtures/duplicate_degenerate_repair.obj",
+      "purpose": "Repair fixture covering exact duplicate vertices, duplicate-index faces, degenerate geometry, duplicate faces, and unreferenced vertices."
+    },
+    {
+      "path": "fixtures/sliver_component.obj",
+      "purpose": "High-aspect sliver chart stress fixture for repair, chart validation, and packing experiments."
+    },
+    {
+      "path": "fixtures/multi_material_quad.obj",
+      "purpose": "Two-material OBJ fixture for material preservation and export/writeback checks."
     }
   ],
   "future_fixture_sets": [
     "Reduced redistributable versions of the five xatlas-cut paper failures.",
-    "Reduced redistributable representatives from the 25-asset Amara Spatial pilot.",
-    "Synthetic closed-manifold, sliver, tiny-component, multi-material, and high-aspect stress cases."
+    "Reduced redistributable representatives from the 25-asset Amara Spatial pilot."
   ]
 }
