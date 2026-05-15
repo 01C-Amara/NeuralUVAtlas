@@ -38,8 +38,9 @@ Implemented today:
 - Embedded-buffer `.gltf` and binary `.glb` export with loop-expanded vertices
   and UVs.
 - Native solver modes: `auto`, `classic`, `neural-native`, and `per-face`.
-- Native `neural-native` includes a finite stable-Symmetric-Dirichlet quality
-  gate before accepting the SIREN fit over the harmonic target.
+- Native `neural-native` includes low-frequency Laplacian chart features and a
+  finite stable-Symmetric-Dirichlet quality gate before accepting the SIREN fit
+  over the harmonic target.
 - External paper solver mode: `paper-neural`, using the adapter in the research
   repo.
 - Strict CI-friendly exits for validation and unwrap commands.
@@ -58,9 +59,10 @@ Not production-complete yet:
   constraints yet. UDIM planning and texel-density scaling exist in the native
   core, and `plan`/`unwrap` can request UDIM tile grids.
 - `neural-native` is a native SIREN warm-start fitter against the validated
-  harmonic target with a stable-Dirichlet acceptance gate; it is not yet a full
-  native port of the paper optimizer with LBO spectral features and
-  Dirichlet-gradient optimization.
+  harmonic target with low-frequency Laplacian features and a stable-Dirichlet
+  acceptance gate; it is not yet a full native port of the paper optimizer with
+  generalized LBO/mass-matrix eigenfeatures and Dirichlet-gradient
+  optimization.
 - Output writing is OBJ/MTL, embedded-buffer `.gltf`, and binary `.glb`.
 - PLY/STL ingest is not implemented yet.
 - The Amara/Thingi regression assets are not bundled in this repo.
@@ -193,10 +195,11 @@ results fall back to per-face cells.
 
 Uses a native Rust SIREN warm-start fitter. It first computes the validated
 harmonic target, then fits a small sinusoidal network over normalized 3D vertex
-coordinates. The neural result is accepted only if local UV validation passes;
-the stable Symmetric Dirichlet score must also stay within 5% of the harmonic
-target. Otherwise the validated harmonic target is kept. This is native and
-dependency light, but it is intentionally conservative.
+coordinates plus low-frequency Laplacian chart features when the chart is small
+enough for the native dense eigensolver. The neural result is accepted only if
+local UV validation passes; the stable Symmetric Dirichlet score must also stay
+within 5% of the harmonic target. Otherwise the validated harmonic target is
+kept. This is native and dependency light, but it is intentionally conservative.
 
 `per-face`
 
@@ -277,8 +280,8 @@ the basic unwrap/write/validate loop.
    `neural-native` is native and useful, but a full port of the paper solver
    still needs:
 
-   - cotangent Laplacian and mass matrix assembly,
-   - LBO eigenfeature extraction,
+   - generalized cotangent Laplacian/mass-matrix eigenfeature extraction for
+     large charts,
    - bandwidth-controlled SIREN with the paper architecture,
    - Adam or equivalent optimizer,
    - stable symmetric Dirichlet loss gradients with smooth determinant
@@ -286,9 +289,10 @@ the basic unwrap/write/validate loop.
    - injectivity schedule and flip rejection/backtracking,
    - parity tests against the Python adapter on compact charts.
 
-   Native `neural-native` already has a stable Symmetric Dirichlet scoring gate
-   for accepting/rejecting the SIREN fit; the missing piece is optimizing that
-   loss directly with LBO-conditioned inputs.
+   Native `neural-native` already has small-chart Laplacian features and a
+   stable Symmetric Dirichlet scoring gate for accepting/rejecting the SIREN
+   fit; the missing piece is optimizing that loss directly with the full
+   LBO-conditioned paper architecture.
 
 4. Production packing
 

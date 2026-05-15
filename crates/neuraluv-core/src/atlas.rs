@@ -421,7 +421,8 @@ fn fit_siren_chart_uvs(
     if samples.len() < 3 {
         return None;
     }
-    let mut model = TinySiren::new(3, 32, 2, 15.0, samples.len() as u64);
+    let input_dim = samples.first()?.input.len();
+    let mut model = TinySiren::new(input_dim, 32, 2, 15.0, samples.len() as u64);
     let lr = 1.0e-3;
     for _ in 0..700 {
         model.zero_grads();
@@ -445,7 +446,7 @@ fn fit_siren_chart_uvs(
 #[derive(Debug, Clone)]
 struct SirenSample {
     vertex: usize,
-    input: [f64; 3],
+    input: Vec<f64>,
     target: Vec2,
 }
 
@@ -455,7 +456,10 @@ fn normalized_chart_samples(
 ) -> Option<Vec<SirenSample>> {
     let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
     let mut max = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for &vertex in target_uvs.keys() {
+    let mut vertices = target_uvs.keys().copied().collect::<Vec<_>>();
+    vertices.sort_unstable();
+
+    for &vertex in &vertices {
         let p = *output.mesh.vertices.get(vertex)?;
         min = Vec3::new(min.x.min(p.x), min.y.min(p.y), min.z.min(p.z));
         max = Vec3::new(max.x.max(p.x), max.y.max(p.y), max.z.max(p.z));
@@ -466,20 +470,200 @@ fn normalized_chart_samples(
         (max.z - min.z).max(1.0e-12),
     );
 
-    let mut samples = Vec::with_capacity(target_uvs.len());
-    for (&vertex, &target) in target_uvs {
+    let spectral_features =
+        low_frequency_laplacian_features(output, &vertices).unwrap_or_else(|| {
+            vertices
+                .iter()
+                .map(|_| Vec::<f64>::new())
+                .collect::<Vec<_>>()
+        });
+
+    let mut samples = Vec::with_capacity(vertices.len());
+    for (local_index, &vertex) in vertices.iter().enumerate() {
+        let target = *target_uvs.get(&vertex)?;
         let p = *output.mesh.vertices.get(vertex)?;
+        let mut input = vec![
+            2.0 * (p.x - min.x) / extent.x - 1.0,
+            2.0 * (p.y - min.y) / extent.y - 1.0,
+            2.0 * (p.z - min.z) / extent.z - 1.0,
+        ];
+        input.extend(spectral_features.get(local_index)?.iter().copied());
         samples.push(SirenSample {
             vertex,
-            input: [
-                2.0 * (p.x - min.x) / extent.x - 1.0,
-                2.0 * (p.y - min.y) / extent.y - 1.0,
-                2.0 * (p.z - min.z) / extent.z - 1.0,
-            ],
+            input,
             target,
         });
     }
     Some(samples)
+}
+
+fn low_frequency_laplacian_features(
+    output: &MeshAsset,
+    vertices: &[usize],
+) -> Option<Vec<Vec<f64>>> {
+    let n = vertices.len();
+    if !(3..=256).contains(&n) {
+        return None;
+    }
+    let local_index = vertices
+        .iter()
+        .enumerate()
+        .map(|(local, &vertex)| (vertex, local))
+        .collect::<HashMap<_, _>>();
+    let mut weights = vec![vec![0.0_f64; n]; n];
+
+    for &face in &output.mesh.faces {
+        let [a, b, c] = face.0;
+        let (Some(&ia), Some(&ib), Some(&ic)) = (
+            local_index.get(&a),
+            local_index.get(&b),
+            local_index.get(&c),
+        ) else {
+            continue;
+        };
+        for (u, v, opposite, iu, iv) in [(a, b, c, ia, ib), (b, c, a, ib, ic), (c, a, b, ic, ia)] {
+            let cot = cotangent_at(output, opposite, u, v).unwrap_or(0.0);
+            let weight = (0.5 * cot).max(0.0);
+            if weight.is_finite() && weight > 1.0e-12 {
+                weights[iu][iv] += weight;
+                weights[iv][iu] += weight;
+            } else {
+                weights[iu][iv] += 1.0;
+                weights[iv][iu] += 1.0;
+            }
+        }
+    }
+
+    if weights
+        .iter()
+        .all(|row| row.iter().all(|&weight| weight == 0.0))
+    {
+        return None;
+    }
+
+    let mut laplacian = vec![vec![0.0_f64; n]; n];
+    for i in 0..n {
+        let degree = weights[i].iter().sum::<f64>();
+        laplacian[i][i] = degree;
+        for j in 0..n {
+            if i != j {
+                laplacian[i][j] = -weights[i][j];
+            }
+        }
+    }
+
+    let (eigenvalues, eigenvectors) = jacobi_eigen_symmetric(laplacian)?;
+    let mut order = (0..n).collect::<Vec<_>>();
+    order.sort_by(|&a, &b| {
+        eigenvalues[a]
+            .partial_cmp(&eigenvalues[b])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let feature_count = 2.min(n.saturating_sub(1));
+    let mut features = vec![Vec::with_capacity(feature_count); n];
+    for &eigen_index in order.iter().skip(1).take(feature_count) {
+        let mut column = (0..n)
+            .map(|row| eigenvectors[row][eigen_index])
+            .collect::<Vec<_>>();
+        normalize_feature_column(&mut column)?;
+        for (row, value) in column.into_iter().enumerate() {
+            features[row].push(value);
+        }
+    }
+    Some(features)
+}
+
+fn normalize_feature_column(values: &mut [f64]) -> Option<()> {
+    if values.is_empty() || values.iter().any(|value| !value.is_finite()) {
+        return None;
+    }
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    let variance = values
+        .iter()
+        .map(|value| {
+            let delta = value - mean;
+            delta * delta
+        })
+        .sum::<f64>()
+        / values.len() as f64;
+    let std = variance.sqrt();
+    if std <= 1.0e-12 {
+        return None;
+    }
+    for value in values {
+        *value = (*value - mean) / std;
+    }
+    Some(())
+}
+
+fn jacobi_eigen_symmetric(mut a: Vec<Vec<f64>>) -> Option<(Vec<f64>, Vec<Vec<f64>>)> {
+    let n = a.len();
+    if n == 0 || a.iter().any(|row| row.len() != n) {
+        return None;
+    }
+    let mut v = vec![vec![0.0_f64; n]; n];
+    for (i, row) in v.iter_mut().enumerate() {
+        row[i] = 1.0;
+    }
+
+    for _ in 0..(100 * n * n) {
+        let mut p = 0;
+        let mut q = 1.min(n - 1);
+        let mut max_off_diag = 0.0_f64;
+        for (i, row) in a.iter().enumerate() {
+            for (j, &value) in row.iter().enumerate().skip(i + 1) {
+                let abs = value.abs();
+                if abs > max_off_diag {
+                    max_off_diag = abs;
+                    p = i;
+                    q = j;
+                }
+            }
+        }
+        if max_off_diag < 1.0e-10 {
+            break;
+        }
+
+        let app = a[p][p];
+        let aqq = a[q][q];
+        let apq = a[p][q];
+        if apq.abs() <= 1.0e-20 {
+            continue;
+        }
+        let tau = (aqq - app) / (2.0 * apq);
+        let t = tau.signum() / (tau.abs() + (1.0 + tau * tau).sqrt());
+        let c = 1.0 / (1.0 + t * t).sqrt();
+        let s = t * c;
+
+        for row in &mut a {
+            let aip = row[p];
+            let aiq = row[q];
+            row[p] = c * aip - s * aiq;
+            row[q] = s * aip + c * aiq;
+        }
+        for j in 0..n {
+            let apj = a[p][j];
+            let aqj = a[q][j];
+            a[p][j] = c * apj - s * aqj;
+            a[q][j] = s * apj + c * aqj;
+        }
+        a[p][q] = 0.0;
+        a[q][p] = 0.0;
+
+        for row in &mut v {
+            let vip = row[p];
+            let viq = row[q];
+            row[p] = c * vip - s * viq;
+            row[q] = s * vip + c * viq;
+        }
+    }
+
+    let eigenvalues = (0..n).map(|i| a[i][i]).collect::<Vec<_>>();
+    if eigenvalues.iter().any(|value| !value.is_finite()) {
+        return None;
+    }
+    Some((eigenvalues, v))
 }
 
 #[derive(Debug, Clone)]
@@ -533,7 +717,7 @@ impl TinySiren {
         self.gb2.fill(0.0);
     }
 
-    fn forward(&self, input: &[f64; 3]) -> [f64; 2] {
+    fn forward(&self, input: &[f64]) -> [f64; 2] {
         let hidden = self.hidden(input);
         let mut output = [0.0; 2];
         for (o, out) in output.iter_mut().enumerate().take(self.output_dim) {
@@ -546,7 +730,7 @@ impl TinySiren {
         output
     }
 
-    fn accumulate_mse_grad(&mut self, input: &[f64; 3], target: [f64; 2]) {
+    fn accumulate_mse_grad(&mut self, input: &[f64], target: [f64; 2]) {
         let mut z = vec![0.0; self.hidden_dim];
         let mut hidden = vec![0.0; self.hidden_dim];
         for h in 0..self.hidden_dim {
@@ -585,7 +769,7 @@ impl TinySiren {
         }
     }
 
-    fn hidden(&self, input: &[f64; 3]) -> Vec<f64> {
+    fn hidden(&self, input: &[f64]) -> Vec<f64> {
         let mut hidden = vec![0.0; self.hidden_dim];
         for h in 0..self.hidden_dim {
             let mut value = self.b1[h];
@@ -1114,6 +1298,33 @@ mod tests {
         assert_eq!(report.solver, AtlasSolverBackend::NeuralNative);
         assert_eq!(report.projected_charts, 1);
         assert!(metrics.is_locally_valid());
+    }
+
+    #[test]
+    fn neural_samples_include_laplacian_features_when_available() {
+        let input = MeshAsset::new(Mesh::new(
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+            ],
+            vec![Face([0, 1, 2]), Face([1, 3, 2])],
+        ));
+        let target_uvs = HashMap::from([
+            (0, Vec2::new(0.0, 0.0)),
+            (1, Vec2::new(1.0, 0.0)),
+            (2, Vec2::new(0.0, 1.0)),
+            (3, Vec2::new(1.0, 1.0)),
+        ]);
+
+        let samples = normalized_chart_samples(&input, &target_uvs).expect("samples");
+        assert_eq!(samples.len(), 4);
+        assert!(samples.iter().all(|sample| sample.input.len() > 3));
+        assert!(samples
+            .iter()
+            .flat_map(|sample| sample.input.iter())
+            .all(|value| value.is_finite()));
     }
 
     #[test]
