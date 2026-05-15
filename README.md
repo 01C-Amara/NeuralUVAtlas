@@ -1,0 +1,65 @@
+# NeuralUVAtlas
+
+Production-oriented UV atlas package inspired by the Neural UV Reparameterization research prototype.
+
+This repo is intentionally separate from the paper code. The paper repo should remain reproducible and easy to inspect; this package can be engineered for speed, robust mesh IO, native packing, and application integration.
+
+## Goals
+
+- Full raw-mesh coverage with explicit validity reporting.
+- Zero local flipped UV triangles after repair, cutting, solve, fallback, and packing.
+- Production-quality atlas packing: padding, rotation, texel density, material groups, UDIMs, overlap checks.
+- Fast native implementation in Rust, with C/C++/Python bindings where needed.
+- Deterministic command-line behavior suitable for batch asset pipelines.
+
+## Proposed Architecture
+
+- `neuraluv-core`: Rust core geometry library.
+- `neuraluv-cli`: command-line tool for batch unwrapping and validation.
+- `neuraluv-pack`: future high-performance island packer crate.
+- `neuraluv-ffi`: future C ABI for DCC/tool integrations.
+- `neuraluv-python`: future Python bindings for research interoperability.
+
+## Production Roadmap
+
+1. Mesh IO and validation
+   - Load OBJ, GLB/GLTF, PLY, STL.
+   - Preserve material groups and existing UV metadata.
+   - Report non-manifold edges, degenerate faces, tiny components, and boundary loops.
+
+2. Repair and chart proposal
+   - Conservative deterministic repair first.
+   - Split connected components.
+   - Cut closed manifolds to disk candidates.
+   - Recut invalid or low-quality charts around bad determinant regions.
+
+3. Parameterization backend
+   - Start with classical fast local-global solvers for production throughput.
+   - Keep neural chart solving as an optional high-validity refinement path.
+   - Always expose per-chart metrics: flips, determinant, conformal stretch, area distortion.
+
+4. Production packing
+   - Polygonal island packing with rotation.
+   - Texel-density constraints and per-material scale groups.
+   - Pixel padding and mip-safe dilation margins.
+   - Multi-atlas and UDIM output.
+   - Post-pack overlap and degenerate UV checks.
+
+5. Regression suite
+   - The five failed xatlas-cut charts from the paper.
+   - The 25-asset Amara Spatial pilot.
+   - Synthetic non-manifold, sliver, and tiny-component stress cases.
+
+## Initial CLI Sketch
+
+```bash
+neuraluv unwrap input.glb --out output.glb --report report.json
+neuraluv validate output.glb --strict
+neuraluv pack charts/*.obj --texel-density 512 --padding-px 8 --out atlas.obj
+```
+
+## Relationship To The Paper Repo
+
+The research repo answers: does neural reparameterization provide a useful validity prior?
+
+This repo should answer: can we ship a fast, robust, production-quality atlas package?

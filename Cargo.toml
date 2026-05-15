@@ -1,0 +1,12 @@
+[workspace]
+members = [
+    "crates/neuraluv-core",
+    "crates/neuraluv-cli",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://example.invalid/neuraluv-atlas"
+rust-version = "1.76"
