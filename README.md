@@ -20,6 +20,16 @@ This repo is intentionally separate from the paper code. The paper repo should r
 - `neuraluv-ffi`: future C ABI for DCC/tool integrations.
 - `neuraluv-python`: future Python bindings for research interoperability.
 
+## Rust First, C++ Where It Earns Its Keep
+
+Rust is the default implementation language for the production core because the hardest parts of this package are topology bookkeeping, deterministic validation, and keeping invalid generated meshes from corrupting the pipeline. Those are exactly the places where ownership, explicit error handling, and dependency-light crates pay off. C++ remains useful at the boundaries: wrapping mature geometry kernels, integrating with existing DCC/plugin SDKs, or providing a C ABI for applications that cannot link Rust directly.
+
+The intended split is therefore:
+
+- Rust: mesh/topology model, validation reports, chart orchestration, packing, CLI, regression tests.
+- Optional C++: robust remeshing/boolean kernels or third-party packers when they outperform native code.
+- Optional Python/Torch: research neural refinement path, kept out of the fast production default.
+
 ## Production Roadmap
 
 1. Mesh IO and validation
@@ -56,6 +66,13 @@ This repo is intentionally separate from the paper code. The paper repo should r
 neuraluv unwrap input.glb --out output.glb --report report.json
 neuraluv validate output.glb --strict
 neuraluv pack charts/*.obj --texel-density 512 --padding-px 8 --out atlas.obj
+```
+
+The current scaffold already includes dependency-free demo commands:
+
+```bash
+neuraluv validate-demo
+neuraluv plan-demo
 ```
 
 ## Relationship To The Paper Repo

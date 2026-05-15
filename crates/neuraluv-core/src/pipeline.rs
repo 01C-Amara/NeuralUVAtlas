@@ -1,0 +1,141 @@
+use crate::{
+    chart::{Chart, ChartKind},
+    mesh::Mesh,
+    pack::{Island, PackingOptions, ShelfPacker},
+    report::{PipelineReport, StageReport, StageStatus},
+    topology::TopologyValidator,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProductionConfig {
+    pub min_chart_faces: usize,
+    pub min_det_threshold: f64,
+    pub padding: f64,
+    pub allow_fallback: bool,
+}
+
+impl Default for ProductionConfig {
+    fn default() -> Self {
+        Self {
+            min_chart_faces: 16,
+            min_det_threshold: 1.0e-2,
+            padding: 0.002,
+            allow_fallback: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CoverageSummary {
+    pub input_faces: usize,
+    pub neural_faces: usize,
+    pub fallback_faces: usize,
+}
+
+impl CoverageSummary {
+    pub fn total_output_faces(self) -> usize {
+        self.neural_faces + self.fallback_faces
+    }
+
+    pub fn coverage_ratio(self) -> f64 {
+        if self.input_faces == 0 {
+            0.0
+        } else {
+            self.total_output_faces() as f64 / self.input_faces as f64
+        }
+    }
+}
+
+pub struct ProductionPipeline {
+    pub config: ProductionConfig,
+}
+
+impl ProductionPipeline {
+    pub fn new(config: ProductionConfig) -> Self {
+        Self { config }
+    }
+
+    pub fn plan_mesh(&self, mesh: &Mesh) -> (Vec<Chart>, CoverageSummary, PipelineReport) {
+        let topology = TopologyValidator::default().validate(mesh);
+        let mut report = PipelineReport::ok(mesh.faces.len(), mesh.faces.len());
+
+        let topology_status = if topology.is_usable_for_charting() {
+            StageStatus::Ok
+        } else if self.config.allow_fallback {
+            StageStatus::Warning
+        } else {
+            StageStatus::Failed
+        };
+        report = report.with_stage(
+            StageReport::new("topology", topology_status).with_note(format!(
+                "components={}, boundary_edges={}, non_manifold_edges={}, degenerate_faces={}",
+                topology.connected_components,
+                topology.boundary_edges,
+                topology.non_manifold_edges,
+                topology.degenerate_faces
+            )),
+        );
+
+        let kind = if topology.is_usable_for_charting() && mesh.faces.len() >= self.config.min_chart_faces {
+            ChartKind::NeuralCandidate
+        } else if self.config.allow_fallback {
+            ChartKind::PerFaceFallback
+        } else {
+            ChartKind::ClassicalCandidate
+        };
+
+        let charts = if matches!(kind, ChartKind::PerFaceFallback) {
+            mesh.faces
+                .iter()
+                .enumerate()
+                .map(|(i, _)| Chart::new(i, kind, vec![i]))
+                .collect::<Vec<_>>()
+        } else {
+            vec![Chart::new(0, kind, (0..mesh.faces.len()).collect())]
+        };
+
+        let neural_faces = charts
+            .iter()
+            .filter(|chart| matches!(chart.kind, ChartKind::NeuralCandidate))
+            .map(Chart::face_count)
+            .sum();
+        let fallback_faces = charts
+            .iter()
+            .filter(|chart| matches!(chart.kind, ChartKind::PcaFallback | ChartKind::PerFaceFallback))
+            .map(Chart::face_count)
+            .sum();
+        let coverage = CoverageSummary {
+            input_faces: mesh.faces.len(),
+            neural_faces,
+            fallback_faces,
+        };
+
+        let islands = charts
+            .iter()
+            .map(|chart| {
+                let side = (chart.face_count().max(1) as f64).sqrt() / 100.0;
+                Island::new(chart.id, side, side)
+            })
+            .collect::<Vec<_>>();
+        let pack = ShelfPacker::pack(
+            &islands,
+            PackingOptions {
+                padding: self.config.padding,
+                ..PackingOptions::default()
+            },
+        );
+
+        report.coverage_ratio = coverage.coverage_ratio();
+        report.atlas_occupancy = pack.occupancy;
+        report = report.with_stage(StageReport::new(
+            "pack",
+            if pack.failed_islands.is_empty() {
+                StageStatus::Ok
+            } else {
+                StageStatus::Warning
+            },
+        ));
+
+        (charts, coverage, report)
+    }
+}

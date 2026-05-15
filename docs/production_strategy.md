@@ -8,6 +8,17 @@ The paper prototype proves that neural reparameterization can be useful as a val
 - C++ only where mature geometry libraries are worth wrapping, such as robust boolean/remeshing kernels or existing UV packers.
 - Optional CUDA/Torch module for neural refinement, kept behind a feature flag.
 
+## Why Rust First
+
+The production challenge is less about writing one clever optimization loop and more about never losing track of mesh validity across thousands of malformed assets. Rust gives us strong defaults for this: explicit ownership for mesh buffers, deterministic APIs, no implicit nulls, and easy construction of a safe C ABI later. C++ is still appropriate for specialized kernels or host integrations, but making it the whole package would increase memory-safety and build-system risk before we need that power.
+
+The package should therefore be Rust-native at the orchestration layer, with optional C++ acceleration behind narrow interfaces:
+
+1. Rust owns canonical mesh, chart, island, and report types.
+2. Rust validates all inputs and outputs crossing FFI boundaries.
+3. C++ kernels never own long-lived pipeline state.
+4. Every native backend emits the same `PipelineReport` schema.
+
 ## Packing Requirements
 
 - Polygonal island packing, not only bounding-box shelf packing.
@@ -30,3 +41,20 @@ The paper prototype proves that neural reparameterization can be useful as a val
 ## First Milestone
 
 Reproduce the paper's 25-asset Amara pilot with a native packer and the same validity report schema.
+
+## Current Scaffold
+
+- `neuraluv-core::topology`: boundary, non-manifold, degenerate-face, and component counts.
+- `neuraluv-core::uv`: signed-area UV validity metrics.
+- `neuraluv-core::chart`: chart records and quality summaries.
+- `neuraluv-core::pack`: deterministic padded shelf packer placeholder.
+- `neuraluv-core::pipeline`: first production-planning skeleton with fallback accounting.
+- `neuraluv-cli`: dependency-free demo commands for validation and planning.
+
+## Next Native Milestones
+
+1. Add OBJ reader/writer with material and UV preservation.
+2. Replace demo planning with connected-component chart extraction.
+3. Add robust loop-level UV validation matching the paper's Blender evaluation.
+4. Upgrade shelf packing to polygonal packing with occupancy and overlap checks.
+5. Add regression fixtures from the 25-asset Amara pilot and the five xatlas-cut failures.
