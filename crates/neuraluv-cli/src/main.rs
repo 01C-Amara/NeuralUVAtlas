@@ -37,7 +37,8 @@ fn print_help() {
     println!("  validate MESH [--json] [--report PATH] [--strict]");
     println!("                 Validate an OBJ, GLTF, or GLB mesh");
     println!("  plan MESH [--min-chart-faces N] [--atlas-width F] [--atlas-height F]");
-    println!("           [--padding F] [--no-rotate] [--no-fallback] [--json] [--report PATH]");
+    println!("           [--padding F] [--udim-tiles-u N] [--udim-tiles-v N]");
+    println!("           [--no-rotate] [--no-fallback] [--json] [--report PATH]");
     println!("                 Plan chart/fallback coverage for an OBJ, GLTF, or GLB mesh");
     println!("  export-obj MESH OUT.obj");
     println!("                 Export canonical OBJ with loop UVs, normals, and materials");
@@ -50,7 +51,8 @@ fn print_help() {
     println!(
         "  unwrap MESH --out OUT.obj [--solver auto|classic|neural-native|per-face|paper-neural]"
     );
-    println!("           [--repair] [--paper-runner PATH] [--external-arg VALUE] [--json] [--report PATH] [--strict]");
+    println!("           [--udim-tiles-u N] [--udim-tiles-v N] [--repair]");
+    println!("           [--paper-runner PATH] [--external-arg VALUE] [--json] [--report PATH] [--strict]");
     println!(
         "                 Run planning/packing, write OBJ/MTL output, and validate generated UVs"
     );
@@ -538,6 +540,26 @@ fn parse_plan_args(args: &[String]) -> Result<(ProductionConfig, OutputOptions),
                     .map_err(|err| format!("invalid --atlas-height value: {err}"))?;
                 i += 2;
             }
+            "--udim-tiles-u" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--udim-tiles-u requires a value".to_string())?;
+                config.udim_tiles_u = value
+                    .parse::<usize>()
+                    .map_err(|err| format!("invalid --udim-tiles-u value: {err}"))?
+                    .max(1);
+                i += 2;
+            }
+            "--udim-tiles-v" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--udim-tiles-v requires a value".to_string())?;
+                config.udim_tiles_v = value
+                    .parse::<usize>()
+                    .map_err(|err| format!("invalid --udim-tiles-v value: {err}"))?
+                    .max(1);
+                i += 2;
+            }
             "--no-rotate" => {
                 config.allow_rotate_90 = false;
                 i += 1;
@@ -614,6 +636,26 @@ fn parse_unwrap_args(args: &[String]) -> Result<(ProductionConfig, String, Unwra
                 config.atlas_height = value
                     .parse::<f64>()
                     .map_err(|err| format!("invalid --atlas-height value: {err}"))?;
+                i += 2;
+            }
+            "--udim-tiles-u" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--udim-tiles-u requires a value".to_string())?;
+                config.udim_tiles_u = value
+                    .parse::<usize>()
+                    .map_err(|err| format!("invalid --udim-tiles-u value: {err}"))?
+                    .max(1);
+                i += 2;
+            }
+            "--udim-tiles-v" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--udim-tiles-v requires a value".to_string())?;
+                config.udim_tiles_v = value
+                    .parse::<usize>()
+                    .map_err(|err| format!("invalid --udim-tiles-v value: {err}"))?
+                    .max(1);
                 i += 2;
             }
             "--no-rotate" => {

@@ -96,3 +96,33 @@ fn multi_material_fixture_preserves_face_materials() {
     assert_eq!(asset.face_texcoords.len(), 2);
     assert!(asset.face_texcoords.iter().all(Option::is_some));
 }
+
+#[test]
+fn udim_planning_flattens_tiles_into_output_atlas_space() {
+    let asset = load_obj("../../fixtures/closed_tetrahedron.obj").unwrap();
+    let pipeline = ProductionPipeline::new(ProductionConfig {
+        min_chart_faces: 2,
+        atlas_width: 0.011,
+        atlas_height: 0.011,
+        padding: 0.0,
+        udim_tiles_u: 2,
+        udim_tiles_v: 2,
+        allow_fallback: true,
+        ..ProductionConfig::default()
+    });
+    let plan = pipeline.plan_mesh_with_pack(&asset.mesh);
+
+    assert_eq!(plan.pack.atlas_width, 0.022);
+    assert_eq!(plan.pack.atlas_height, 0.022);
+    assert!(plan.pack.validate().is_valid());
+    assert!(plan
+        .report
+        .stages
+        .iter()
+        .any(|stage| stage.name == "udim_pack"));
+    assert!(plan
+        .pack
+        .islands
+        .iter()
+        .any(|island| island.offset.x >= 0.011 || island.offset.y >= 0.011));
+}

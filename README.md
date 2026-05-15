@@ -54,7 +54,7 @@ Not production-complete yet:
   conservative validation and fallback.
 - No exact polygon collision packing, mip dilation, or material-group scale
   constraints yet. UDIM planning and texel-density scaling exist in the native
-  core, but the CLI still writes one packed atlas by default.
+  core, and `plan`/`unwrap` can request UDIM tile grids.
 - `neural-native` is a native SIREN warm-start fitter against the validated
   harmonic target; it is not yet a full native port of the paper optimizer with
   LBO spectral features and stable Dirichlet optimization.
@@ -124,11 +124,13 @@ Or use the built binary:
 neuraluv validate MESH [--json] [--report PATH] [--strict]
 neuraluv repair MESH OUT.obj [--json] [--report PATH]
 neuraluv plan MESH [--min-chart-faces N] [--atlas-width F] [--atlas-height F]
-                [--padding F] [--no-rotate] [--no-fallback] [--json] [--report PATH]
+                [--padding F] [--udim-tiles-u N] [--udim-tiles-v N]
+                [--no-rotate] [--no-fallback] [--json] [--report PATH]
 neuraluv export-obj MESH OUT.obj
 neuraluv export-gltf MESH OUT.gltf
 neuraluv export-glb MESH OUT.glb
 neuraluv unwrap MESH --out OUT.obj [--solver auto|classic|neural-native|per-face|paper-neural]
+                [--udim-tiles-u N] [--udim-tiles-v N]
                 [--repair] [--paper-runner PATH] [--external-arg VALUE]
                 [--json] [--report PATH] [--strict]
 ```
@@ -140,6 +142,10 @@ cargo run -q -p neuraluv-cli -- validate fixtures/simple_quad.obj --json
 
 cargo run -q -p neuraluv-cli -- plan fixtures/simple_quad.obj \
   --atlas-width 1 --atlas-height 1 --padding 0.004 --json
+
+cargo run -q -p neuraluv-cli -- plan fixtures/closed_tetrahedron.obj \
+  --atlas-width 0.011 --atlas-height 0.011 \
+  --padding 0 --udim-tiles-u 2 --udim-tiles-v 2 --json
 
 cargo run -q -p neuraluv-cli -- repair fixtures/non_manifold_fragment.obj \
   /tmp/repaired.obj --json
@@ -279,10 +285,12 @@ the basic unwrap/write/validate loop.
 
    The max-rects packer is deterministic and validated. It now accepts
    polygon-outline-derived island bounds, can rescale islands by texel-density
-   targets, and can plan islands across UDIM tiles. Remaining work: exact
-   polygon collision tests instead of rectangular collision only, mip-safe
-   dilation margins, material-group scale preservation, and wiring UDIM output
-   through atlas writeback and the CLI.
+   targets, and can plan islands across UDIM tiles. `plan` and `unwrap` expose
+   `--udim-tiles-u`/`--udim-tiles-v`; native writeback flattens tile-local
+   placements into UV space beyond `[0,1]` for UDIM-style layout. Remaining
+   work: exact polygon collision tests instead of rectangular collision only,
+   mip-safe dilation margins, material-group scale preservation, and richer
+   UDIM metadata/export conventions.
 
 5. Output formats
 

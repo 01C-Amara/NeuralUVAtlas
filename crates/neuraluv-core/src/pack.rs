@@ -157,6 +157,39 @@ pub struct UdimAtlasPack {
 }
 
 impl UdimAtlasPack {
+    pub fn to_atlas_pack(
+        &self,
+        tile_width: f64,
+        tile_height: f64,
+        tiles_u: usize,
+        tiles_v: usize,
+    ) -> AtlasPack {
+        let mut islands = Vec::new();
+        for tile in &self.tiles {
+            let tile_offset = Vec2::new(
+                tile.tile_u as f64 * tile_width,
+                tile.tile_v as f64 * tile_height,
+            );
+            islands.extend(tile.pack.islands.iter().map(|island| PackedIsland {
+                id: island.id,
+                offset: Vec2::new(
+                    island.offset.x + tile_offset.x,
+                    island.offset.y + tile_offset.y,
+                ),
+                size: island.size,
+                rotated: island.rotated,
+            }));
+        }
+
+        AtlasPack {
+            islands,
+            failed_islands: self.failed_islands.clone(),
+            atlas_width: tile_width * tiles_u.max(1) as f64,
+            atlas_height: tile_height * tiles_v.max(1) as f64,
+            occupancy: self.occupancy,
+        }
+    }
+
     pub fn to_json(&self) -> String {
         let tiles = self
             .tiles
@@ -838,5 +871,17 @@ mod tests {
             .tiles
             .iter()
             .all(|tile| tile.pack.validate().is_valid()));
+
+        let flattened = pack.to_atlas_pack(1.0, 1.0, 2, 1);
+        assert_eq!(flattened.atlas_width, 2.0);
+        assert_eq!(flattened.atlas_height, 1.0);
+        assert!(flattened
+            .islands
+            .iter()
+            .any(|island| island.offset.x >= 1.0));
+        let validation = flattened.validate();
+        assert_eq!(validation.overlapping_pairs, 0);
+        assert_eq!(validation.out_of_bounds_islands, 0);
+        assert_eq!(validation.failed_islands, 1);
     }
 }

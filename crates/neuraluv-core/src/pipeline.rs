@@ -1,7 +1,7 @@
 use crate::{
     chart::{Chart, ChartKind},
     mesh::Mesh,
-    pack::{Island, MaxRectsPacker, PackingOptions},
+    pack::{Island, MaxRectsPacker, PackingOptions, UdimOptions},
     report::{PipelineReport, StageReport, StageStatus},
     topology::{connected_face_components, TopologyValidator},
 };
@@ -15,6 +15,8 @@ pub struct ProductionConfig {
     pub padding: f64,
     pub allow_rotate_90: bool,
     pub allow_fallback: bool,
+    pub udim_tiles_u: usize,
+    pub udim_tiles_v: usize,
 }
 
 impl Default for ProductionConfig {
@@ -27,6 +29,8 @@ impl Default for ProductionConfig {
             padding: 0.002,
             allow_rotate_90: true,
             allow_fallback: true,
+            udim_tiles_u: 1,
+            udim_tiles_v: 1,
         }
     }
 }
@@ -201,15 +205,44 @@ impl ProductionPipeline {
                 Island::new(chart.id, side, side)
             })
             .collect::<Vec<_>>();
-        let pack = MaxRectsPacker::pack(
-            &islands,
-            PackingOptions {
-                atlas_width: self.config.atlas_width,
-                atlas_height: self.config.atlas_height,
-                padding: self.config.padding,
-                allow_rotate_90: self.config.allow_rotate_90,
-            },
-        );
+        let pack = if self.config.udim_tiles_u > 1 || self.config.udim_tiles_v > 1 {
+            let udim_pack = MaxRectsPacker::pack_udim(
+                &islands,
+                UdimOptions {
+                    tiles_u: self.config.udim_tiles_u,
+                    tiles_v: self.config.udim_tiles_v,
+                    tile_width: self.config.atlas_width,
+                    tile_height: self.config.atlas_height,
+                    padding: self.config.padding,
+                    allow_rotate_90: self.config.allow_rotate_90,
+                },
+            );
+            report = report.with_stage(StageReport::new("udim_pack", StageStatus::Ok).with_note(
+                format!(
+                    "tiles={}x{}, used_tiles={}, failed_islands={}",
+                    self.config.udim_tiles_u,
+                    self.config.udim_tiles_v,
+                    udim_pack.tiles.len(),
+                    udim_pack.failed_islands.len()
+                ),
+            ));
+            udim_pack.to_atlas_pack(
+                self.config.atlas_width,
+                self.config.atlas_height,
+                self.config.udim_tiles_u,
+                self.config.udim_tiles_v,
+            )
+        } else {
+            MaxRectsPacker::pack(
+                &islands,
+                PackingOptions {
+                    atlas_width: self.config.atlas_width,
+                    atlas_height: self.config.atlas_height,
+                    padding: self.config.padding,
+                    allow_rotate_90: self.config.allow_rotate_90,
+                },
+            )
+        };
 
         report.coverage_ratio = coverage.coverage_ratio();
         report.atlas_occupancy = pack.occupancy;
