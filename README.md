@@ -34,6 +34,7 @@ Implemented today:
 - Deterministic max-rects packing with padding, 90-degree rotation, occupancy,
   overlap checks, and out-of-bounds checks.
 - Native atlas writeback to OBJ/MTL with fresh packed loop UVs.
+- Embedded-buffer `.gltf` export with loop-expanded vertices and UVs.
 - Native solver modes: `auto`, `classic`, `neural-native`, and `per-face`.
 - External paper solver mode: `paper-neural`, using the adapter in the research
   repo.
@@ -53,7 +54,8 @@ Not production-complete yet:
 - `neural-native` is a native SIREN warm-start fitter against the validated
   harmonic target; it is not yet a full native port of the paper optimizer with
   LBO spectral features and stable Dirichlet optimization.
-- Output writing is OBJ/MTL; GLB/GLTF writeback is not implemented yet.
+- Output writing is OBJ/MTL and embedded-buffer `.gltf`; binary `.glb`
+  writeback is not implemented yet.
 - PLY/STL ingest is not implemented yet.
 - The Amara/Thingi regression assets are not bundled in this repo.
 
@@ -116,6 +118,7 @@ neuraluv repair MESH OUT.obj [--json] [--report PATH]
 neuraluv plan MESH [--min-chart-faces N] [--atlas-width F] [--atlas-height F]
                 [--padding F] [--no-rotate] [--no-fallback] [--json] [--report PATH]
 neuraluv export-obj MESH OUT.obj
+neuraluv export-gltf MESH OUT.gltf
 neuraluv unwrap MESH --out OUT.obj [--solver auto|classic|neural-native|per-face|paper-neural]
                 [--repair] [--paper-runner PATH] [--external-arg VALUE]
                 [--json] [--report PATH] [--strict]
@@ -145,6 +148,8 @@ cargo run -q -p neuraluv-cli -- unwrap fixtures/non_manifold_fragment.obj \
   --out /tmp/non_manifold_fallback.obj --solver per-face --strict --json
 
 cargo run -q -p neuraluv-cli -- export-obj input.glb canonical.obj
+
+cargo run -q -p neuraluv-cli -- export-gltf /tmp/simple_atlas.obj /tmp/simple_atlas.gltf
 ```
 
 `export-obj` also writes a matching `.mtl` sidecar.
@@ -268,8 +273,9 @@ the basic unwrap/write/validate loop.
 
 5. Output formats
 
-   Add GLB/GLTF writeback, and optionally USD/FBX integration through a narrow
-   adapter. OBJ/MTL is currently the implemented output path.
+   OBJ/MTL and embedded-buffer `.gltf` export are implemented. Remaining work:
+   binary `.glb` writeback, preserving richer scene/material structure, and
+   optional USD/FBX integration through narrow adapters.
 
 6. Regression assets and benchmarks
 

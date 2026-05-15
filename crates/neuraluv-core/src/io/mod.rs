@@ -3,6 +3,7 @@ use std::path::Path;
 use crate::mesh::{Mesh, Vec2, Vec3};
 
 pub mod gltf;
+pub mod gltf_write;
 pub mod obj;
 
 #[derive(Debug, Clone, PartialEq)]

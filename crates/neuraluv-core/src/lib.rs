@@ -18,6 +18,7 @@ pub use atlas::{
 pub use chart::{Chart, ChartKind, ChartQuality};
 pub use io::{
     gltf::load_gltf,
+    gltf_write::write_gltf_asset,
     load_mesh_asset,
     obj::{
         load_obj, parse_obj, write_mtl_asset, write_obj, write_obj_asset, write_obj_asset_with_mtl,
