@@ -1,8 +1,8 @@
 use neuraluv_core::{
-    escape_json, load_mesh_asset, write_obj_asset, Face, Mesh, ProductionConfig,
-    ProductionPipeline, TopologyValidator, UvMetrics, Vec3,
+    escape_json, load_mesh_asset, write_mtl_asset, write_obj_asset_with_mtl, Face, Mesh,
+    ProductionConfig, ProductionPipeline, TopologyValidator, UvMetrics, Vec3,
 };
-use std::fs;
+use std::{fs, path::Path};
 
 fn main() {
     let args = std::env::args().collect::<Vec<_>>();
@@ -176,11 +176,26 @@ fn export_obj_path(args: &[String]) {
         eprintln!("{err}");
         std::process::exit(1);
     });
-    fs::write(output_path, write_obj_asset(&asset)).unwrap_or_else(|err| {
+    let mtl_path = Path::new(output_path).with_extension("mtl");
+    let mtl_name = mtl_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("materials.mtl");
+
+    fs::write(
+        output_path,
+        write_obj_asset_with_mtl(&asset, Some(mtl_name)),
+    )
+    .unwrap_or_else(|err| {
         eprintln!("failed to write {output_path}: {err}");
         std::process::exit(1);
     });
+    fs::write(&mtl_path, write_mtl_asset(&asset)).unwrap_or_else(|err| {
+        eprintln!("failed to write {}: {err}", mtl_path.display());
+        std::process::exit(1);
+    });
     println!("wrote: {output_path}");
+    println!("wrote: {}", mtl_path.display());
 }
 
 fn parse_plan_args(args: &[String]) -> Result<(ProductionConfig, OutputOptions), String> {
