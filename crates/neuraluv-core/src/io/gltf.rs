@@ -84,6 +84,9 @@ fn append_mesh(
         let texcoords = reader
             .read_tex_coords(0)
             .map(|coords| coords.into_f32().collect::<Vec<_>>());
+        let normals = reader
+            .read_normals()
+            .map(|normals| normals.collect::<Vec<_>>());
 
         let vertex_base = asset.mesh.vertices.len();
         asset.mesh.vertices.extend(
@@ -98,6 +101,15 @@ fn append_mesh(
                 texcoords
                     .iter()
                     .map(|coord| Vec2::new(coord[0] as f64, coord[1] as f64)),
+            );
+        }
+
+        let normal_base = asset.normals.len();
+        if let Some(normals) = &normals {
+            asset.normals.extend(
+                normals
+                    .iter()
+                    .map(|normal| transform_direction(transform, *normal)),
             );
         }
 
@@ -124,11 +136,21 @@ fn append_mesh(
                 None
             };
 
+            let face_normals = if let Some(normals) = &normals {
+                if a >= normals.len() || b >= normals.len() || c >= normals.len() {
+                    return Err("GLTF primitive contains normal indices outside NORMAL".to_string());
+                }
+                Some([normal_base + a, normal_base + b, normal_base + c])
+            } else {
+                None
+            };
+
             asset
                 .mesh
                 .faces
                 .push(Face([vertex_base + a, vertex_base + b, vertex_base + c]));
             asset.face_texcoords.push(face_texcoords);
+            asset.face_normals.push(face_normals);
             asset.face_materials.push(material_index);
         }
     }
@@ -162,6 +184,17 @@ fn transform_position(transform: Mat4, position: [f32; 3]) -> Vec3 {
         (transform[0][0] * x + transform[1][0] * y + transform[2][0] * z + transform[3][0]) as f64,
         (transform[0][1] * x + transform[1][1] * y + transform[2][1] * z + transform[3][1]) as f64,
         (transform[0][2] * x + transform[1][2] * y + transform[2][2] * z + transform[3][2]) as f64,
+    )
+}
+
+fn transform_direction(transform: Mat4, direction: [f32; 3]) -> Vec3 {
+    let x = direction[0];
+    let y = direction[1];
+    let z = direction[2];
+    Vec3::new(
+        (transform[0][0] * x + transform[1][0] * y + transform[2][0] * z) as f64,
+        (transform[0][1] * x + transform[1][1] * y + transform[2][1] * z) as f64,
+        (transform[0][2] * x + transform[1][2] * y + transform[2][2] * z) as f64,
     )
 }
 
@@ -200,27 +233,32 @@ mod tests {
         for value in [0.0_f32, 0.0, 1.0, 0.0, 0.0, 1.0] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
+        for value in [0.0_f32, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
         fs::write(&bin_path, bytes).expect("write binary fixture");
 
         fs::write(
             &gltf_path,
             r#"{
   "asset": {"version": "2.0"},
-  "buffers": [{"uri": "simple_triangle.bin", "byteLength": 68}],
+  "buffers": [{"uri": "simple_triangle.bin", "byteLength": 104}],
   "bufferViews": [
     {"buffer": 0, "byteOffset": 0, "byteLength": 6, "target": 34963},
     {"buffer": 0, "byteOffset": 8, "byteLength": 36, "target": 34962},
-    {"buffer": 0, "byteOffset": 44, "byteLength": 24, "target": 34962}
+    {"buffer": 0, "byteOffset": 44, "byteLength": 24, "target": 34962},
+    {"buffer": 0, "byteOffset": 68, "byteLength": 36, "target": 34962}
   ],
   "accessors": [
     {"bufferView": 0, "componentType": 5123, "count": 3, "type": "SCALAR"},
     {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
-    {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2"}
+    {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2"},
+    {"bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC3"}
   ],
   "materials": [{"name": "test_material"}],
   "meshes": [{
     "primitives": [{
-      "attributes": {"POSITION": 1, "TEXCOORD_0": 2},
+      "attributes": {"POSITION": 1, "TEXCOORD_0": 2, "NORMAL": 3},
       "indices": 0,
       "material": 0
     }]
@@ -239,7 +277,9 @@ mod tests {
         assert_eq!(asset.mesh.vertices[1], Vec3::new(3.0, 3.0, 4.0));
         assert_eq!(asset.mesh.vertices[2], Vec3::new(2.0, 4.0, 4.0));
         assert_eq!(asset.texcoords.len(), 3);
+        assert_eq!(asset.normals.len(), 3);
         assert_eq!(asset.face_texcoords, vec![Some([0, 1, 2])]);
+        assert_eq!(asset.face_normals, vec![Some([0, 1, 2])]);
         assert_eq!(asset.material_names, vec!["test_material".to_string()]);
         assert_eq!(asset.face_materials, vec![Some(0)]);
 

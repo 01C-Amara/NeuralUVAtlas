@@ -77,6 +77,7 @@ fn validate_path(args: &[String]) {
             path,
             asset.material_names.len(),
             asset.texcoords.len(),
+            asset.normals.len(),
             &report,
             uv_metrics,
         );
@@ -87,6 +88,7 @@ fn validate_path(args: &[String]) {
         println!("faces: {}", report.face_count);
         println!("materials: {}", asset.material_names.len());
         println!("texcoords: {}", asset.texcoords.len());
+        println!("normals: {}", asset.normals.len());
         println!("boundary_edges: {}", report.boundary_edges);
         println!("non_manifold_edges: {}", report.non_manifold_edges);
         println!("degenerate_faces: {}", report.degenerate_faces);
@@ -266,6 +268,7 @@ fn validation_json(
     path: &str,
     material_count: usize,
     texcoord_count: usize,
+    normal_count: usize,
     topology: &neuraluv_core::TopologyReport,
     uv_metrics: Option<UvMetrics>,
 ) -> String {
@@ -275,6 +278,7 @@ fn validation_json(
             "\"path\":\"{}\",",
             "\"materials\":{},",
             "\"texcoords\":{},",
+            "\"normals\":{},",
             "\"topology\":{},",
             "\"uv_metrics\":{}",
             "}}"
@@ -282,6 +286,7 @@ fn validation_json(
         escape_json(path),
         material_count,
         texcoord_count,
+        normal_count,
         topology.to_json(),
         uv_metrics
             .map(|metrics| metrics.to_json())

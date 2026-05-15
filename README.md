@@ -81,7 +81,7 @@ neuraluv validate mesh.obj --json --report validation.json
 neuraluv plan mesh.obj --json --report plan.json
 ```
 
-The OBJ path is intentionally minimal at this stage: triangular and polygonal faces are supported, polygons are fan-triangulated, material names are recorded from `usemtl`, and texture coordinates are preserved per face corner for loop-level UV validation. GLTF/GLB ingest supports triangle primitives with positions, first UV set, and material names. Normal indices are tolerated but not yet preserved in the canonical mesh.
+The OBJ path is intentionally minimal at this stage: triangular and polygonal faces are supported, polygons are fan-triangulated, material names are recorded from `usemtl`, and texture coordinates plus normals are preserved per face corner for downstream loop-level validation/export. GLTF/GLB ingest supports triangle primitives with scene/node transforms, positions, first UV set, normals, and material names.
 
 ## Relationship To The Paper Repo
 

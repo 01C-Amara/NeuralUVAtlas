@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::mesh::{Mesh, Vec2};
+use crate::mesh::{Mesh, Vec2, Vec3};
 
 pub mod gltf;
 pub mod obj;
@@ -9,7 +9,9 @@ pub mod obj;
 pub struct MeshAsset {
     pub mesh: Mesh,
     pub texcoords: Vec<Vec2>,
+    pub normals: Vec<Vec3>,
     pub face_texcoords: Vec<Option<[usize; 3]>>,
+    pub face_normals: Vec<Option<[usize; 3]>>,
     pub material_names: Vec<String>,
     pub face_materials: Vec<Option<usize>>,
 }
@@ -19,7 +21,9 @@ impl MeshAsset {
         Self {
             mesh,
             texcoords: Vec::new(),
+            normals: Vec::new(),
             face_texcoords: Vec::new(),
+            face_normals: Vec::new(),
             material_names: Vec::new(),
             face_materials: Vec::new(),
         }

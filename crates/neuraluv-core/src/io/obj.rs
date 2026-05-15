@@ -29,8 +29,10 @@ pub fn write_obj(mesh: &Mesh) -> String {
 pub fn parse_obj(text: &str) -> Result<ObjMesh, String> {
     let mut vertices = Vec::new();
     let mut texcoords = Vec::new();
+    let mut normals = Vec::new();
     let mut faces = Vec::new();
     let mut face_texcoords = Vec::new();
+    let mut face_normals = Vec::new();
     let mut material_names = Vec::new();
     let mut face_materials = Vec::new();
     let mut current_material = None;
@@ -59,6 +61,12 @@ pub fn parse_obj(text: &str) -> Result<ObjMesh, String> {
                 let v = parse_f64(parts.next(), line_number, "v")?;
                 texcoords.push(Vec2::new(u, v));
             }
+            "vn" => {
+                let x = parse_f64(parts.next(), line_number, "normal x")?;
+                let y = parse_f64(parts.next(), line_number, "normal y")?;
+                let z = parse_f64(parts.next(), line_number, "normal z")?;
+                normals.push(Vec3::new(x, y, z));
+            }
             "usemtl" => {
                 let name = parts
                     .next()
@@ -75,7 +83,15 @@ pub fn parse_obj(text: &str) -> Result<ObjMesh, String> {
             }
             "f" => {
                 let corners = parts
-                    .map(|token| parse_corner(token, vertices.len(), texcoords.len(), line_number))
+                    .map(|token| {
+                        parse_corner(
+                            token,
+                            vertices.len(),
+                            texcoords.len(),
+                            normals.len(),
+                            line_number,
+                        )
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
                 if corners.len() < 3 {
                     return Err(format!(
@@ -99,6 +115,12 @@ pub fn parse_obj(text: &str) -> Result<ObjMesh, String> {
                             _ => None,
                         },
                     );
+                    face_normals.push(
+                        match (corners[0].normal, corners[i].normal, corners[i + 1].normal) {
+                            (Some(a), Some(b), Some(c)) => Some([a, b, c]),
+                            _ => None,
+                        },
+                    );
                     face_materials.push(current_material);
                 }
             }
@@ -109,7 +131,9 @@ pub fn parse_obj(text: &str) -> Result<ObjMesh, String> {
     Ok(MeshAsset {
         mesh: Mesh::new(vertices, faces),
         texcoords,
+        normals,
         face_texcoords,
+        face_normals,
         material_names,
         face_materials,
     })
@@ -126,12 +150,14 @@ fn parse_f64(value: Option<&str>, line_number: usize, field: &str) -> Result<f64
 struct ObjCorner {
     vertex: usize,
     texcoord: Option<usize>,
+    normal: Option<usize>,
 }
 
 fn parse_corner(
     token: &str,
     vertex_count: usize,
     texcoord_count: usize,
+    normal_count: usize,
     line_number: usize,
 ) -> Result<ObjCorner, String> {
     let mut fields = token.split('/');
@@ -139,6 +165,7 @@ fn parse_corner(
         .next()
         .ok_or_else(|| format!("line {line_number}: empty face index"))?;
     let texcoord_token = fields.next();
+    let normal_token = fields.next();
 
     Ok(ObjCorner {
         vertex: parse_obj_index(vertex_token, vertex_count, line_number, "vertex")?,
@@ -150,6 +177,10 @@ fn parse_corner(
                 line_number,
                 "texcoord",
             )?),
+        },
+        normal: match normal_token {
+            Some("") | None => None,
+            Some(value) => Some(parse_obj_index(value, normal_count, line_number, "normal")?),
         },
     })
 }
@@ -198,17 +229,20 @@ vt 0 0
 vt 1 0
 vt 1 1
 vt 0 1
+vn 0 0 1
 usemtl body
-f 1/1 2/2 3/3 4/4
+f 1/1/1 2/2/1 3/3/1 4/4/1
 ";
         let parsed = parse_obj(obj).unwrap();
         assert_eq!(parsed.mesh.vertices.len(), 4);
         assert_eq!(parsed.mesh.faces.len(), 2);
         assert_eq!(parsed.texcoords.len(), 4);
+        assert_eq!(parsed.normals.len(), 1);
         assert_eq!(
             parsed.face_texcoords,
             vec![Some([0, 1, 2]), Some([0, 2, 3])]
         );
+        assert_eq!(parsed.face_normals, vec![Some([0, 0, 0]), Some([0, 0, 0])]);
         assert_eq!(parsed.material_names, vec!["body"]);
         assert_eq!(parsed.face_materials, vec![Some(0), Some(0)]);
     }
