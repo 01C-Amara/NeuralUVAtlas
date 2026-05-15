@@ -5,6 +5,8 @@ use crate::{
     mesh::{Face, Mesh, Vec2, Vec3},
 };
 
+type Mat4 = [[f32; 4]; 4];
+
 pub fn load_gltf(path: impl AsRef<Path>) -> Result<MeshAsset, String> {
     let path = path.as_ref();
     let (document, buffers, _) =
@@ -22,79 +24,145 @@ pub fn load_gltf(path: impl AsRef<Path>) -> Result<MeshAsset, String> {
         })
         .collect();
 
-    for mesh in document.meshes() {
-        for primitive in mesh.primitives() {
-            if primitive.mode() != gltf::mesh::Mode::Triangles {
-                return Err(format!(
-                    "unsupported GLTF primitive mode {:?}; triangulate before ingest",
-                    primitive.mode()
-                ));
-            }
-
-            let reader = primitive
-                .reader(|buffer| buffers.get(buffer.index()).map(|data| data.0.as_slice()));
-            let positions = reader
-                .read_positions()
-                .ok_or_else(|| "GLTF primitive missing POSITION attribute".to_string())?
-                .collect::<Vec<_>>();
-            let indices = reader
-                .read_indices()
-                .map(|indices| indices.into_u32().collect::<Vec<_>>())
-                .unwrap_or_else(|| (0..positions.len() as u32).collect());
-            let texcoords = reader
-                .read_tex_coords(0)
-                .map(|coords| coords.into_f32().collect::<Vec<_>>());
-
-            let vertex_base = asset.mesh.vertices.len();
-            asset.mesh.vertices.extend(positions.iter().map(|position| {
-                Vec3::new(position[0] as f64, position[1] as f64, position[2] as f64)
-            }));
-
-            let texcoord_base = asset.texcoords.len();
-            if let Some(texcoords) = &texcoords {
-                asset.texcoords.extend(
-                    texcoords
-                        .iter()
-                        .map(|coord| Vec2::new(coord[0] as f64, coord[1] as f64)),
-                );
-            }
-
-            let material_index = primitive.material().index();
-            for triangle in indices.chunks(3) {
-                if triangle.len() != 3 {
-                    continue;
-                }
-                let [a, b, c] = [
-                    triangle[0] as usize,
-                    triangle[1] as usize,
-                    triangle[2] as usize,
-                ];
-                if a >= positions.len() || b >= positions.len() || c >= positions.len() {
-                    return Err("GLTF primitive contains an out-of-range index".to_string());
-                }
-
-                let face_texcoords = if let Some(texcoords) = &texcoords {
-                    if a >= texcoords.len() || b >= texcoords.len() || c >= texcoords.len() {
-                        return Err(
-                            "GLTF primitive contains UV indices outside TEXCOORD_0".to_string()
-                        );
-                    }
-                    Some([texcoord_base + a, texcoord_base + b, texcoord_base + c])
-                } else {
-                    None
-                };
-
-                asset
-                    .mesh
-                    .faces
-                    .push(Face([vertex_base + a, vertex_base + b, vertex_base + c]));
-                asset.face_texcoords.push(face_texcoords);
-                asset.face_materials.push(material_index);
-            }
+    let identity = identity_mat4();
+    if let Some(scene) = document
+        .default_scene()
+        .or_else(|| document.scenes().next())
+    {
+        for node in scene.nodes() {
+            append_node(&mut asset, &buffers, node, identity)?;
+        }
+    } else {
+        for mesh in document.meshes() {
+            append_mesh(&mut asset, &buffers, mesh, identity)?;
         }
     }
 
     Ok(asset)
+}
+
+fn append_node(
+    asset: &mut MeshAsset,
+    buffers: &[gltf::buffer::Data],
+    node: gltf::Node<'_>,
+    parent_transform: Mat4,
+) -> Result<(), String> {
+    let transform = mul_mat4(parent_transform, node.transform().matrix());
+    if let Some(mesh) = node.mesh() {
+        append_mesh(asset, buffers, mesh, transform)?;
+    }
+    for child in node.children() {
+        append_node(asset, buffers, child, transform)?;
+    }
+    Ok(())
+}
+
+fn append_mesh(
+    asset: &mut MeshAsset,
+    buffers: &[gltf::buffer::Data],
+    mesh: gltf::Mesh<'_>,
+    transform: Mat4,
+) -> Result<(), String> {
+    for primitive in mesh.primitives() {
+        if primitive.mode() != gltf::mesh::Mode::Triangles {
+            return Err(format!(
+                "unsupported GLTF primitive mode {:?}; triangulate before ingest",
+                primitive.mode()
+            ));
+        }
+
+        let reader =
+            primitive.reader(|buffer| buffers.get(buffer.index()).map(|data| data.0.as_slice()));
+        let positions = reader
+            .read_positions()
+            .ok_or_else(|| "GLTF primitive missing POSITION attribute".to_string())?
+            .collect::<Vec<_>>();
+        let indices = reader
+            .read_indices()
+            .map(|indices| indices.into_u32().collect::<Vec<_>>())
+            .unwrap_or_else(|| (0..positions.len() as u32).collect());
+        let texcoords = reader
+            .read_tex_coords(0)
+            .map(|coords| coords.into_f32().collect::<Vec<_>>());
+
+        let vertex_base = asset.mesh.vertices.len();
+        asset.mesh.vertices.extend(
+            positions
+                .iter()
+                .map(|position| transform_position(transform, *position)),
+        );
+
+        let texcoord_base = asset.texcoords.len();
+        if let Some(texcoords) = &texcoords {
+            asset.texcoords.extend(
+                texcoords
+                    .iter()
+                    .map(|coord| Vec2::new(coord[0] as f64, coord[1] as f64)),
+            );
+        }
+
+        let material_index = primitive.material().index();
+        for triangle in indices.chunks(3) {
+            if triangle.len() != 3 {
+                continue;
+            }
+            let [a, b, c] = [
+                triangle[0] as usize,
+                triangle[1] as usize,
+                triangle[2] as usize,
+            ];
+            if a >= positions.len() || b >= positions.len() || c >= positions.len() {
+                return Err("GLTF primitive contains an out-of-range index".to_string());
+            }
+
+            let face_texcoords = if let Some(texcoords) = &texcoords {
+                if a >= texcoords.len() || b >= texcoords.len() || c >= texcoords.len() {
+                    return Err("GLTF primitive contains UV indices outside TEXCOORD_0".to_string());
+                }
+                Some([texcoord_base + a, texcoord_base + b, texcoord_base + c])
+            } else {
+                None
+            };
+
+            asset
+                .mesh
+                .faces
+                .push(Face([vertex_base + a, vertex_base + b, vertex_base + c]));
+            asset.face_texcoords.push(face_texcoords);
+            asset.face_materials.push(material_index);
+        }
+    }
+    Ok(())
+}
+
+fn identity_mat4() -> Mat4 {
+    [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+}
+
+fn mul_mat4(lhs: Mat4, rhs: Mat4) -> Mat4 {
+    let mut out = [[0.0; 4]; 4];
+    for column in 0..4 {
+        for row in 0..4 {
+            out[column][row] = (0..4).map(|k| lhs[k][row] * rhs[column][k]).sum();
+        }
+    }
+    out
+}
+
+fn transform_position(transform: Mat4, position: [f32; 3]) -> Vec3 {
+    let x = position[0];
+    let y = position[1];
+    let z = position[2];
+    Vec3::new(
+        (transform[0][0] * x + transform[1][0] * y + transform[2][0] * z + transform[3][0]) as f64,
+        (transform[0][1] * x + transform[1][1] * y + transform[2][1] * z + transform[3][1]) as f64,
+        (transform[0][2] * x + transform[1][2] * y + transform[2][2] * z + transform[3][2]) as f64,
+    )
 }
 
 #[cfg(test)]
@@ -157,7 +225,7 @@ mod tests {
       "material": 0
     }]
   }],
-  "nodes": [{"mesh": 0}],
+  "nodes": [{"mesh": 0, "translation": [2, 3, 4]}],
   "scenes": [{"nodes": [0]}],
   "scene": 0
 }"#,
@@ -167,6 +235,9 @@ mod tests {
         let asset = load_gltf(&gltf_path).expect("load gltf");
         assert_eq!(asset.mesh.vertices.len(), 3);
         assert_eq!(asset.mesh.faces.len(), 1);
+        assert_eq!(asset.mesh.vertices[0], Vec3::new(2.0, 3.0, 4.0));
+        assert_eq!(asset.mesh.vertices[1], Vec3::new(3.0, 3.0, 4.0));
+        assert_eq!(asset.mesh.vertices[2], Vec3::new(2.0, 4.0, 4.0));
         assert_eq!(asset.texcoords.len(), 3);
         assert_eq!(asset.face_texcoords, vec![Some([0, 1, 2])]);
         assert_eq!(asset.material_names, vec!["test_material".to_string()]);
