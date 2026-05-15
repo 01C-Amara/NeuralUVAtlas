@@ -21,7 +21,8 @@ pub use io::{
 };
 pub use mesh::{Face, Mesh, Vec2, Vec3};
 pub use pack::{
-    AtlasPack, Island, PackValidationReport, PackedIsland, PackingOptions, ShelfPacker,
+    AtlasPack, Island, MaxRectsPacker, PackValidationReport, PackedIsland, PackingOptions,
+    ShelfPacker,
 };
 pub use pipeline::{CoverageSummary, ProductionConfig, ProductionPipeline};
 pub use report::{escape_json, finite_json_number, PipelineReport, StageReport, StageStatus};

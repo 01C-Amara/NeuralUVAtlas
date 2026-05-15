@@ -1,7 +1,7 @@
 use crate::{
     chart::{Chart, ChartKind},
     mesh::Mesh,
-    pack::{Island, PackingOptions, ShelfPacker},
+    pack::{Island, MaxRectsPacker, PackingOptions},
     report::{PipelineReport, StageReport, StageStatus},
     topology::{connected_face_components, TopologyValidator},
 };
@@ -164,7 +164,7 @@ impl ProductionPipeline {
                 Island::new(chart.id, side, side)
             })
             .collect::<Vec<_>>();
-        let pack = ShelfPacker::pack(
+        let pack = MaxRectsPacker::pack(
             &islands,
             PackingOptions {
                 atlas_width: self.config.atlas_width,

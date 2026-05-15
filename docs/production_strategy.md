@@ -49,11 +49,11 @@ Reproduce the paper's 25-asset Amara pilot with a native packer and the same val
 - `neuraluv-core::topology`: boundary, non-manifold, degenerate-face, and component counts.
 - `neuraluv-core::uv`: loop-level signed-area UV validity metrics with separate missing, invalid-index, non-finite, zero-area, and flipped-face counts.
 - `neuraluv-core::chart`: chart records and quality summaries.
-- `neuraluv-core::pack`: deterministic padded shelf packer placeholder with overlap/out-of-bounds validation.
+- `neuraluv-core::pack`: deterministic padded max-rects packer with 90-degree rotation, occupancy, overlap, and out-of-bounds validation; the older shelf packer remains as a simple baseline.
 - `neuraluv-core::pipeline`: first component-aware production-planning skeleton with fallback accounting.
 - `neuraluv-cli`: dependency-free demo and OBJ-backed commands for validation, configurable planning, atlas sizing, and machine-readable JSON reports.
 
 ## Next Native Milestones
 
-1. Upgrade shelf packing to polygonal packing with occupancy and overlap checks.
+1. Add polygon outlines and polygon-aware packing on top of the max-rects backend.
 2. Add regression fixtures from the 25-asset Amara pilot and the five xatlas-cut failures.

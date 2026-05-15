@@ -207,6 +207,279 @@ impl ShelfPacker {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FreeRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl FreeRect {
+    fn contains(self, other: Self) -> bool {
+        other.x >= self.x
+            && other.y >= self.y
+            && other.x + other.width <= self.x + self.width
+            && other.y + other.height <= self.y + self.height
+    }
+}
+
+pub struct MaxRectsPacker;
+
+impl MaxRectsPacker {
+    pub fn pack(islands: &[Island], options: PackingOptions) -> AtlasPack {
+        let mut sorted = islands.to_vec();
+        sorted.sort_by(|a, b| {
+            b.area
+                .partial_cmp(&a.area)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    b.height
+                        .partial_cmp(&a.height)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let mut free = vec![FreeRect {
+            x: 0.0,
+            y: 0.0,
+            width: options.atlas_width,
+            height: options.atlas_height,
+        }];
+        let mut packed = Vec::new();
+        let mut failed = Vec::new();
+        let mut packed_area = 0.0;
+
+        for island in sorted {
+            let Some(placement) = choose_placement(&free, &island, options) else {
+                failed.push(island.id);
+                continue;
+            };
+
+            let padded_width = placement.width;
+            let padded_height = placement.height;
+            packed.push(PackedIsland {
+                id: island.id,
+                offset: Vec2::new(
+                    placement.rect.x + options.padding,
+                    placement.rect.y + options.padding,
+                ),
+                size: Vec2::new(
+                    padded_width - 2.0 * options.padding,
+                    padded_height - 2.0 * options.padding,
+                ),
+                rotated: placement.rotated,
+            });
+            packed_area += island.area;
+
+            split_free_rects(
+                &mut free,
+                FreeRect {
+                    x: placement.rect.x,
+                    y: placement.rect.y,
+                    width: padded_width,
+                    height: padded_height,
+                },
+            );
+            prune_free_rects(&mut free);
+        }
+
+        let atlas_area = options.atlas_width * options.atlas_height;
+        let occupancy = if atlas_area > 0.0 {
+            packed_area / atlas_area
+        } else {
+            0.0
+        };
+
+        AtlasPack {
+            islands: packed,
+            failed_islands: failed,
+            atlas_width: options.atlas_width,
+            atlas_height: options.atlas_height,
+            occupancy,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Placement {
+    rect: FreeRect,
+    width: f64,
+    height: f64,
+    rotated: bool,
+    waste: f64,
+    short_side_leftover: f64,
+}
+
+fn choose_placement(
+    free_rects: &[FreeRect],
+    island: &Island,
+    options: PackingOptions,
+) -> Option<Placement> {
+    let padded_width = island.width + 2.0 * options.padding;
+    let padded_height = island.height + 2.0 * options.padding;
+    let mut best = None;
+
+    for &rect in free_rects {
+        best = better_placement(
+            best,
+            candidate_placement(rect, padded_width, padded_height, false),
+        );
+        if options.allow_rotate_90 && (island.width - island.height).abs() > f64::EPSILON {
+            best = better_placement(
+                best,
+                candidate_placement(rect, padded_height, padded_width, true),
+            );
+        }
+    }
+
+    best
+}
+
+fn candidate_placement(
+    rect: FreeRect,
+    width: f64,
+    height: f64,
+    rotated: bool,
+) -> Option<Placement> {
+    if width > rect.width || height > rect.height {
+        return None;
+    }
+    Some(Placement {
+        rect,
+        width,
+        height,
+        rotated,
+        waste: rect.width * rect.height - width * height,
+        short_side_leftover: (rect.width - width).min(rect.height - height),
+    })
+}
+
+fn better_placement(current: Option<Placement>, candidate: Option<Placement>) -> Option<Placement> {
+    match (current, candidate) {
+        (None, candidate) => candidate,
+        (Some(current), None) => Some(current),
+        (Some(current), Some(candidate)) => {
+            let candidate_key = (
+                ordered_float(candidate.waste),
+                ordered_float(candidate.short_side_leftover),
+                ordered_float(candidate.rect.y),
+                ordered_float(candidate.rect.x),
+            );
+            let current_key = (
+                ordered_float(current.waste),
+                ordered_float(current.short_side_leftover),
+                ordered_float(current.rect.y),
+                ordered_float(current.rect.x),
+            );
+            if candidate_key < current_key {
+                Some(candidate)
+            } else {
+                Some(current)
+            }
+        }
+    }
+}
+
+fn split_free_rects(free: &mut Vec<FreeRect>, used: FreeRect) {
+    let mut next = Vec::new();
+    for rect in free.drain(..) {
+        if !rects_overlap(rect, used) {
+            next.push(rect);
+            continue;
+        }
+
+        let rect_right = rect.x + rect.width;
+        let rect_top = rect.y + rect.height;
+        let used_right = used.x + used.width;
+        let used_top = used.y + used.height;
+
+        if used.x > rect.x {
+            push_free_rect(
+                &mut next,
+                FreeRect {
+                    x: rect.x,
+                    y: rect.y,
+                    width: used.x - rect.x,
+                    height: rect.height,
+                },
+            );
+        }
+        if used_right < rect_right {
+            push_free_rect(
+                &mut next,
+                FreeRect {
+                    x: used_right,
+                    y: rect.y,
+                    width: rect_right - used_right,
+                    height: rect.height,
+                },
+            );
+        }
+        if used.y > rect.y {
+            push_free_rect(
+                &mut next,
+                FreeRect {
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: used.y - rect.y,
+                },
+            );
+        }
+        if used_top < rect_top {
+            push_free_rect(
+                &mut next,
+                FreeRect {
+                    x: rect.x,
+                    y: used_top,
+                    width: rect.width,
+                    height: rect_top - used_top,
+                },
+            );
+        }
+    }
+    *free = next;
+}
+
+fn push_free_rect(free: &mut Vec<FreeRect>, rect: FreeRect) {
+    if rect.width > f64::EPSILON && rect.height > f64::EPSILON {
+        free.push(rect);
+    }
+}
+
+fn prune_free_rects(free: &mut Vec<FreeRect>) {
+    let mut keep = vec![true; free.len()];
+    for i in 0..free.len() {
+        if !keep[i] {
+            continue;
+        }
+        for j in 0..free.len() {
+            if i != j && keep[j] && free[j].contains(free[i]) {
+                keep[i] = false;
+                break;
+            }
+        }
+    }
+
+    let mut pruned = Vec::new();
+    for (index, rect) in free.iter().copied().enumerate() {
+        if keep[index] {
+            pruned.push(rect);
+        }
+    }
+    *free = pruned;
+}
+
+fn rects_overlap(a: FreeRect, b: FreeRect) -> bool {
+    a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+}
+
+fn ordered_float(value: f64) -> u64 {
+    value.max(0.0).to_bits()
+}
+
 fn islands_overlap(a: &PackedIsland, b: &PackedIsland) -> bool {
     let a_min_x = a.offset.x;
     let a_min_y = a.offset.y;
@@ -259,5 +532,42 @@ mod tests {
         let validation = pack.validate();
         assert_eq!(validation.overlapping_pairs, 1);
         assert!(!validation.is_valid());
+    }
+
+    #[test]
+    fn max_rects_packs_and_validates_islands() {
+        let islands = vec![
+            Island::new(0, 0.45, 0.45),
+            Island::new(1, 0.30, 0.20),
+            Island::new(2, 0.20, 0.30),
+            Island::new(3, 0.15, 0.15),
+        ];
+        let pack = MaxRectsPacker::pack(
+            &islands,
+            PackingOptions {
+                padding: 0.01,
+                ..PackingOptions::default()
+            },
+        );
+        assert_eq!(pack.islands.len(), islands.len());
+        assert!(pack.failed_islands.is_empty());
+        assert!(pack.validate().is_valid());
+    }
+
+    #[test]
+    fn max_rects_uses_rotation_when_needed() {
+        let islands = vec![Island::new(0, 0.7, 0.3)];
+        let pack = MaxRectsPacker::pack(
+            &islands,
+            PackingOptions {
+                atlas_width: 0.35,
+                atlas_height: 0.75,
+                padding: 0.0,
+                allow_rotate_90: true,
+            },
+        );
+        assert_eq!(pack.islands.len(), 1);
+        assert!(pack.islands[0].rotated);
+        assert!(pack.validate().is_valid());
     }
 }
