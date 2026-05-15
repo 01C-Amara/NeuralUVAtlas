@@ -1,0 +1,9 @@
+# Regression fixture: three triangles share the same edge.
+v 0 0 0
+v 1 0 0
+v 0 1 0
+v 0 -1 0
+v 1 1 0
+f 1 2 3
+f 2 1 4
+f 1 2 5

@@ -51,9 +51,10 @@ Reproduce the paper's 25-asset Amara pilot with a native packer and the same val
 - `neuraluv-core::chart`: chart records and quality summaries.
 - `neuraluv-core::pack`: deterministic padded max-rects packer with 90-degree rotation, occupancy, overlap, and out-of-bounds validation; the older shelf packer remains as a simple baseline.
 - `neuraluv-core::pipeline`: first component-aware production-planning skeleton with fallback accounting.
+- `fixtures/`: regression fixtures for non-manifold fallback, missing loop UVs, flipped loop UVs, and simple valid OBJ smoke tests.
 - `neuraluv-cli`: dependency-free demo and OBJ-backed commands for validation, configurable planning, atlas sizing, and machine-readable JSON reports.
 
 ## Next Native Milestones
 
 1. Add polygon outlines and polygon-aware packing on top of the max-rects backend.
-2. Add regression fixtures from the 25-asset Amara pilot and the five xatlas-cut failures.
+2. Add reduced fixtures from the 25-asset Amara pilot and the five xatlas-cut failures as soon as they can be redistributed safely.
