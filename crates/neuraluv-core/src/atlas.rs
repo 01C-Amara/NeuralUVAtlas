@@ -13,13 +13,52 @@ pub fn build_packed_fallback_atlas(
     charts: &[Chart],
     pack: &AtlasPack,
 ) -> MeshAsset {
-    build_packed_atlas(input, charts, pack)
+    build_packed_atlas_with_report(input, charts, pack).0
 }
 
 pub fn build_packed_atlas(input: &MeshAsset, charts: &[Chart], pack: &AtlasPack) -> MeshAsset {
+    build_packed_atlas_with_report(input, charts, pack).0
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AtlasBuildReport {
+    pub projected_charts: usize,
+    pub per_face_fallback_charts: usize,
+    pub projection_failed_charts: usize,
+    pub skipped_charts: usize,
+    pub written_faces: usize,
+}
+
+impl AtlasBuildReport {
+    pub fn to_json(self) -> String {
+        format!(
+            concat!(
+                "{{",
+                "\"projected_charts\":{},",
+                "\"per_face_fallback_charts\":{},",
+                "\"projection_failed_charts\":{},",
+                "\"skipped_charts\":{},",
+                "\"written_faces\":{}",
+                "}}"
+            ),
+            self.projected_charts,
+            self.per_face_fallback_charts,
+            self.projection_failed_charts,
+            self.skipped_charts,
+            self.written_faces
+        )
+    }
+}
+
+pub fn build_packed_atlas_with_report(
+    input: &MeshAsset,
+    charts: &[Chart],
+    pack: &AtlasPack,
+) -> (MeshAsset, AtlasBuildReport) {
     let mut output = input.clone();
     output.texcoords.clear();
     output.face_texcoords = vec![None; output.mesh.faces.len()];
+    let mut report = AtlasBuildReport::default();
 
     let packed_by_id = pack
         .islands
@@ -29,6 +68,7 @@ pub fn build_packed_atlas(input: &MeshAsset, charts: &[Chart], pack: &AtlasPack)
 
     for chart in charts {
         let Some(island) = packed_by_id.get(&chart.id).copied() else {
+            report.skipped_charts += 1;
             continue;
         };
         let projected = if matches!(chart.kind, ChartKind::PerFaceFallback) {
@@ -36,12 +76,20 @@ pub fn build_packed_atlas(input: &MeshAsset, charts: &[Chart], pack: &AtlasPack)
         } else {
             assign_projected_chart(&mut output, chart, island)
         };
-        if !projected {
-            assign_per_face_cells(&mut output, chart, island);
+        if projected {
+            report.projected_charts += 1;
+            report.written_faces += chart.face_indices.len();
+        } else {
+            if !matches!(chart.kind, ChartKind::PerFaceFallback) {
+                report.projection_failed_charts += 1;
+            }
+            let written_faces = assign_per_face_cells(&mut output, chart, island);
+            report.per_face_fallback_charts += 1;
+            report.written_faces += written_faces;
         }
     }
 
-    output
+    (output, report)
 }
 
 fn assign_projected_chart(output: &mut MeshAsset, chart: &Chart, island: &PackedIsland) -> bool {
@@ -133,13 +181,14 @@ fn assign_projected_chart(output: &mut MeshAsset, chart: &Chart, island: &Packed
     true
 }
 
-fn assign_per_face_cells(output: &mut MeshAsset, chart: &Chart, island: &PackedIsland) {
+fn assign_per_face_cells(output: &mut MeshAsset, chart: &Chart, island: &PackedIsland) -> usize {
     let face_count = chart.face_indices.len().max(1);
     let grid = (face_count as f64).sqrt().ceil().max(1.0) as usize;
     let cell_width = island.size.x / grid as f64;
     let cell_height = island.size.y / grid as f64;
     let inset_x = cell_width * 0.08;
     let inset_y = cell_height * 0.08;
+    let mut written_faces = 0;
 
     for (local_index, &face_index) in chart.face_indices.iter().enumerate() {
         if face_index >= output.mesh.faces.len() {
@@ -168,7 +217,9 @@ fn assign_per_face_cells(output: &mut MeshAsset, chart: &Chart, island: &PackedI
         };
         output.texcoords.extend(uv_triangle);
         output.face_texcoords[face_index] = Some([uv_base, uv_base + 1, uv_base + 2]);
+        written_faces += 1;
     }
+    written_faces
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -299,5 +350,37 @@ mod tests {
 
         assert_eq!(output.texcoords.len(), 4);
         assert!(metrics.is_locally_valid());
+    }
+
+    #[test]
+    fn reports_projection_and_fallback_counts() {
+        let input = MeshAsset::new(Mesh::new(
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            ],
+            vec![Face([0, 1, 2])],
+        ));
+        let charts = vec![Chart::new(0, ChartKind::PerFaceFallback, vec![0])];
+        let pack = AtlasPack {
+            islands: vec![PackedIsland {
+                id: 0,
+                offset: Vec2::new(0.0, 0.0),
+                size: Vec2::new(1.0, 1.0),
+                rotated: false,
+            }],
+            failed_islands: Vec::new(),
+            atlas_width: 1.0,
+            atlas_height: 1.0,
+            occupancy: 1.0,
+        };
+
+        let (_, report) = build_packed_atlas_with_report(&input, &charts, &pack);
+
+        assert_eq!(report.projected_charts, 0);
+        assert_eq!(report.per_face_fallback_charts, 1);
+        assert_eq!(report.projection_failed_charts, 0);
+        assert_eq!(report.written_faces, 1);
     }
 }

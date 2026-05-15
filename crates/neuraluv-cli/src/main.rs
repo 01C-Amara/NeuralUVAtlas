@@ -1,6 +1,7 @@
 use neuraluv_core::{
-    build_packed_atlas, escape_json, load_mesh_asset, write_mtl_asset, write_obj_asset_with_mtl,
-    Face, Mesh, ProductionConfig, ProductionPipeline, TopologyValidator, UvMetrics, Vec3,
+    build_packed_atlas_with_report, escape_json, load_mesh_asset, write_mtl_asset,
+    write_obj_asset_with_mtl, Face, Mesh, ProductionConfig, ProductionPipeline, TopologyValidator,
+    UvMetrics, Vec3,
 };
 use std::{fs, path::Path};
 
@@ -206,7 +207,8 @@ fn unwrap_path(args: &[String]) {
     });
     let pipeline = ProductionPipeline::new(config);
     let plan = pipeline.plan_mesh_with_pack(&asset.mesh);
-    let output_asset = build_packed_atlas(&asset, &plan.charts, &plan.pack);
+    let (output_asset, atlas_report) =
+        build_packed_atlas_with_report(&asset, &plan.charts, &plan.pack);
     let output_uv_metrics = UvMetrics::evaluate_loop_uvs(
         &output_asset.face_texcoords,
         &output_asset.texcoords,
@@ -238,6 +240,7 @@ fn unwrap_path(args: &[String]) {
         fallback_charts,
         plan.coverage.to_json(),
         plan.report.to_json(),
+        atlas_report.to_json(),
         output_uv_metrics.to_json(),
     );
     emit_output(&json, &output);
@@ -520,6 +523,7 @@ fn unwrap_json(
     fallback_charts: usize,
     coverage_json: String,
     pipeline_json: String,
+    atlas_report_json: String,
     output_uv_metrics_json: String,
 ) -> String {
     format!(
@@ -532,6 +536,7 @@ fn unwrap_json(
             "\"fallback_charts\":{},",
             "\"coverage\":{},",
             "\"pipeline\":{}",
+            ",\"atlas_writeback\":{}",
             ",\"output_uv_metrics\":{}",
             "}}"
         ),
@@ -542,6 +547,7 @@ fn unwrap_json(
         fallback_charts,
         coverage_json,
         pipeline_json,
+        atlas_report_json,
         output_uv_metrics_json
     )
 }
