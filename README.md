@@ -95,8 +95,8 @@ The OBJ path is intentionally minimal at this stage: triangular and polygonal fa
 
 Solver modes:
 
-- `auto`: native chart-level planar projection where valid, per-face fallback where needed.
-- `classic` / `planar`: native classical chart projection with per-face fallback on projection failure.
+- `auto`: native harmonic/Tutte chart solve where valid, per-face fallback where needed.
+- `classic` / `planar`: native classical harmonic chart solve with per-face fallback on invalid chart topology or solve failure.
 - `per-face`: deterministic full-coverage fallback, useful for validity debugging and pathological fragments.
 - `paper-neural`: calls an external executable with `--input` and `--output`; the adapter in `../NeuralUVReparameterization/scripts/paper_neural_solver_adapter.py` runs the SIREN/Tutte paper method and writes an OBJ with UVs. Repeated `--external-arg VALUE` entries are forwarded before `--input/--output`.
 

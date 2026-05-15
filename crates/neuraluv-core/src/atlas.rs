@@ -40,7 +40,7 @@ impl AtlasSolverBackend {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
-            Self::ClassicPlanar => "classic-planar",
+            Self::ClassicPlanar => "classic-harmonic",
             Self::PerFace => "per-face",
         }
     }
@@ -123,7 +123,7 @@ pub fn build_packed_atlas_with_options_and_report(
             }
             AtlasSolverBackend::PerFace => false,
         };
-        let projected = should_project && assign_projected_chart(&mut output, chart, island);
+        let projected = should_project && assign_harmonic_chart(&mut output, chart, island);
         if projected {
             report.projected_charts += 1;
             report.written_faces += chart.face_indices.len();
@@ -138,6 +138,70 @@ pub fn build_packed_atlas_with_options_and_report(
     }
 
     (output, report)
+}
+
+fn assign_harmonic_chart(output: &mut MeshAsset, chart: &Chart, island: &PackedIsland) -> bool {
+    if let Some(chart_uvs) = harmonic_chart_uvs(output, chart, island) {
+        return write_shared_chart_uvs(output, chart, &chart_uvs);
+    }
+    assign_projected_chart(output, chart, island)
+}
+
+fn harmonic_chart_uvs(
+    output: &MeshAsset,
+    chart: &Chart,
+    island: &PackedIsland,
+) -> Option<HashMap<usize, Vec2>> {
+    let graph = ChartGraph::build(output, chart)?;
+    if graph.boundary_loop.len() < 3
+        || graph.interior_vertices.is_empty() && graph.vertices.len() < 3
+    {
+        return None;
+    }
+
+    let mut uv = HashMap::<usize, Vec2>::new();
+    let boundary_uvs = boundary_circle_uvs(output, &graph.boundary_loop)?;
+    for (&vertex, &coord) in graph.boundary_loop.iter().zip(boundary_uvs.iter()) {
+        uv.insert(vertex, coord);
+    }
+
+    for &vertex in &graph.interior_vertices {
+        uv.insert(vertex, Vec2::new(0.5, 0.5));
+    }
+
+    for _ in 0..512 {
+        let mut max_delta = 0.0_f64;
+        for &vertex in &graph.interior_vertices {
+            let neighbors = graph.neighbors.get(&vertex)?;
+            if neighbors.is_empty() {
+                return None;
+            }
+            let mut next = Vec2::ZERO;
+            for &neighbor in neighbors {
+                let value = *uv.get(&neighbor)?;
+                next.x += value.x;
+                next.y += value.y;
+            }
+            let scale = 1.0 / neighbors.len() as f64;
+            next.x *= scale;
+            next.y *= scale;
+            let previous = *uv.get(&vertex)?;
+            max_delta = max_delta.max((next.x - previous.x).abs().max((next.y - previous.y).abs()));
+            uv.insert(vertex, next);
+        }
+        if max_delta < 1.0e-10 {
+            break;
+        }
+    }
+
+    let mut packed = normalize_chart_uvs(&uv, island)?;
+    if chart_uvs_are_valid(output, chart, &packed) {
+        return Some(packed);
+    }
+    for value in packed.values_mut() {
+        value.y = island.offset.y + island.size.y - (value.y - island.offset.y);
+    }
+    chart_uvs_are_valid(output, chart, &packed).then_some(packed)
 }
 
 fn assign_projected_chart(output: &mut MeshAsset, chart: &Chart, island: &PackedIsland) -> bool {
@@ -190,20 +254,20 @@ fn assign_projected_chart(output: &mut MeshAsset, chart: &Chart, island: &Packed
         );
     }
 
-    for &face_index in &chart.face_indices {
-        let Some(face) = output.mesh.faces.get(face_index).copied() else {
-            return false;
-        };
-        let Some([a, b, c]) = face_uvs(face, &chart_uvs) else {
-            return false;
-        };
-        if signed_area2(a, b, c) <= 1.0e-12 {
-            return false;
-        }
+    if !chart_uvs_are_valid(output, chart, &chart_uvs) {
+        return false;
     }
 
+    write_shared_chart_uvs(output, chart, &chart_uvs)
+}
+
+fn write_shared_chart_uvs(
+    output: &mut MeshAsset,
+    chart: &Chart,
+    chart_uvs: &HashMap<usize, Vec2>,
+) -> bool {
     let mut uv_indices = HashMap::<usize, usize>::new();
-    for (&vertex_index, &uv) in &chart_uvs {
+    for (&vertex_index, &uv) in chart_uvs {
         let uv_index = output.texcoords.len();
         output.texcoords.push(uv);
         uv_indices.insert(vertex_index, uv_index);
@@ -227,6 +291,201 @@ fn assign_projected_chart(output: &mut MeshAsset, chart: &Chart, island: &Packed
     }
 
     true
+}
+
+fn chart_uvs_are_valid(
+    output: &MeshAsset,
+    chart: &Chart,
+    chart_uvs: &HashMap<usize, Vec2>,
+) -> bool {
+    for &face_index in &chart.face_indices {
+        let Some(face) = output.mesh.faces.get(face_index).copied() else {
+            return false;
+        };
+        let Some([a, b, c]) = face_uvs(face, chart_uvs) else {
+            return false;
+        };
+        if signed_area2(a, b, c) <= 1.0e-12 {
+            return false;
+        }
+    }
+    true
+}
+
+fn normalize_chart_uvs(
+    chart_uvs: &HashMap<usize, Vec2>,
+    island: &PackedIsland,
+) -> Option<HashMap<usize, Vec2>> {
+    let mut min = Vec2::new(f64::INFINITY, f64::INFINITY);
+    let mut max = Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for &uv in chart_uvs.values() {
+        if !uv.x.is_finite() || !uv.y.is_finite() {
+            return None;
+        }
+        min = min.min(uv);
+        max = max.max(uv);
+    }
+    let width = max.x - min.x;
+    let height = max.y - min.y;
+    if width <= 1.0e-12 || height <= 1.0e-12 {
+        return None;
+    }
+
+    let inset = Vec2::new(island.size.x * 0.04, island.size.y * 0.04);
+    let usable_width = (island.size.x - 2.0 * inset.x).max(island.size.x * 0.5);
+    let usable_height = (island.size.y - 2.0 * inset.y).max(island.size.y * 0.5);
+    let mut packed = HashMap::new();
+    for (&vertex, &uv) in chart_uvs {
+        packed.insert(
+            vertex,
+            Vec2::new(
+                island.offset.x + inset.x + ((uv.x - min.x) / width) * usable_width,
+                island.offset.y + inset.y + ((uv.y - min.y) / height) * usable_height,
+            ),
+        );
+    }
+    Some(packed)
+}
+
+#[derive(Debug, Clone)]
+struct ChartGraph {
+    vertices: Vec<usize>,
+    boundary_loop: Vec<usize>,
+    interior_vertices: Vec<usize>,
+    neighbors: HashMap<usize, Vec<usize>>,
+}
+
+impl ChartGraph {
+    fn build(output: &MeshAsset, chart: &Chart) -> Option<Self> {
+        let mut vertices = Vec::<usize>::new();
+        let mut seen_vertices = std::collections::HashSet::<usize>::new();
+        let mut edge_counts = HashMap::<(usize, usize), usize>::new();
+        let mut neighbors = HashMap::<usize, Vec<usize>>::new();
+
+        for &face_index in &chart.face_indices {
+            let face = *output.mesh.faces.get(face_index)?;
+            let [a, b, c] = face.0;
+            for vertex in [a, b, c] {
+                output.mesh.vertices.get(vertex)?;
+                if seen_vertices.insert(vertex) {
+                    vertices.push(vertex);
+                }
+                neighbors.entry(vertex).or_default();
+            }
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                let edge = canonical_edge(u, v);
+                *edge_counts.entry(edge).or_insert(0) += 1;
+                push_unique(neighbors.entry(u).or_default(), v);
+                push_unique(neighbors.entry(v).or_default(), u);
+            }
+        }
+
+        let boundary_edges = edge_counts
+            .iter()
+            .filter_map(|(&(a, b), &count)| (count == 1).then_some((a, b)))
+            .collect::<Vec<_>>();
+        let boundary_loop = ordered_boundary_loop(&boundary_edges)?;
+        let boundary_set = boundary_loop
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>();
+        let interior_vertices = vertices
+            .iter()
+            .copied()
+            .filter(|vertex| !boundary_set.contains(vertex))
+            .collect::<Vec<_>>();
+
+        Some(Self {
+            vertices,
+            boundary_loop,
+            interior_vertices,
+            neighbors,
+        })
+    }
+}
+
+fn ordered_boundary_loop(edges: &[(usize, usize)]) -> Option<Vec<usize>> {
+    if edges.len() < 3 {
+        return None;
+    }
+    let mut adjacency = HashMap::<usize, Vec<usize>>::new();
+    for &(a, b) in edges {
+        adjacency.entry(a).or_default().push(b);
+        adjacency.entry(b).or_default().push(a);
+    }
+    if adjacency.values().any(|neighbors| neighbors.len() != 2) {
+        return None;
+    }
+
+    let start = *adjacency.keys().min()?;
+    let mut loop_vertices = vec![start];
+    let mut previous = usize::MAX;
+    let mut current = start;
+    for _ in 0..edges.len() {
+        let neighbors = adjacency.get(&current)?;
+        let next = if neighbors[0] != previous {
+            neighbors[0]
+        } else {
+            neighbors[1]
+        };
+        if next == start {
+            return (loop_vertices.len() == edges.len()).then_some(loop_vertices);
+        }
+        if loop_vertices.contains(&next) {
+            return None;
+        }
+        loop_vertices.push(next);
+        previous = current;
+        current = next;
+    }
+    None
+}
+
+fn boundary_circle_uvs(output: &MeshAsset, loop_vertices: &[usize]) -> Option<Vec<Vec2>> {
+    let mut lengths = Vec::with_capacity(loop_vertices.len());
+    let mut perimeter = 0.0_f64;
+    for i in 0..loop_vertices.len() {
+        let a = *output.mesh.vertices.get(loop_vertices[i])?;
+        let b = *output
+            .mesh
+            .vertices
+            .get(loop_vertices[(i + 1) % loop_vertices.len()])?;
+        let length = b.sub(a).norm_squared().sqrt();
+        if !length.is_finite() || length <= 1.0e-12 {
+            return None;
+        }
+        lengths.push(length);
+        perimeter += length;
+    }
+    if perimeter <= 1.0e-12 {
+        return None;
+    }
+
+    let mut coords = Vec::with_capacity(loop_vertices.len());
+    let mut distance = 0.0_f64;
+    for (i, length) in lengths.iter().enumerate() {
+        let angle = std::f64::consts::TAU * distance / perimeter;
+        coords.push(Vec2::new(0.5 + 0.5 * angle.cos(), 0.5 + 0.5 * angle.sin()));
+        distance += length;
+        if i + 1 == lengths.len() {
+            break;
+        }
+    }
+    Some(coords)
+}
+
+fn canonical_edge(a: usize, b: usize) -> (usize, usize) {
+    if a <= b {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
+fn push_unique(values: &mut Vec<usize>, value: usize) {
+    if !values.contains(&value) {
+        values.push(value);
+    }
 }
 
 fn assign_per_face_cells(output: &mut MeshAsset, chart: &Chart, island: &PackedIsland) -> usize {
