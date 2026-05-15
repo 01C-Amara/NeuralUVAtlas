@@ -1,15 +1,11 @@
 use std::{fs, path::Path};
 
-use crate::mesh::{Face, Mesh, Vec2, Vec3};
+use crate::{
+    io::MeshAsset,
+    mesh::{Face, Mesh, Vec2, Vec3},
+};
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct ObjMesh {
-    pub mesh: Mesh,
-    pub texcoords: Vec<Vec2>,
-    pub face_texcoords: Vec<Option<[usize; 3]>>,
-    pub material_names: Vec<String>,
-    pub face_materials: Vec<Option<usize>>,
-}
+pub type ObjMesh = MeshAsset;
 
 pub fn load_obj(path: impl AsRef<Path>) -> Result<ObjMesh, String> {
     let text = fs::read_to_string(path.as_ref())
@@ -110,7 +106,7 @@ pub fn parse_obj(text: &str) -> Result<ObjMesh, String> {
         }
     }
 
-    Ok(ObjMesh {
+    Ok(MeshAsset {
         mesh: Mesh::new(vertices, faces),
         texcoords,
         face_texcoords,

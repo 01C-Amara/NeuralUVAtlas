@@ -1,6 +1,6 @@
 use neuraluv_core::{
-    escape_json, load_obj, Face, Mesh, ProductionConfig, ProductionPipeline, TopologyValidator,
-    UvMetrics, Vec3,
+    escape_json, load_mesh_asset, Face, Mesh, ProductionConfig, ProductionPipeline,
+    TopologyValidator, UvMetrics, Vec3,
 };
 use std::fs;
 
@@ -27,11 +27,11 @@ fn print_help() {
     println!("  help           Show this message");
     println!("  validate-demo  Run topology validation on a built-in square mesh");
     println!("  plan-demo      Run the production planning skeleton on a built-in mesh");
-    println!("  validate OBJ [--json] [--report PATH]");
-    println!("                 Validate an OBJ mesh");
-    println!("  plan OBJ [--min-chart-faces N] [--atlas-width F] [--atlas-height F]");
+    println!("  validate MESH [--json] [--report PATH]");
+    println!("                 Validate an OBJ, GLTF, or GLB mesh");
+    println!("  plan MESH [--min-chart-faces N] [--atlas-width F] [--atlas-height F]");
     println!("           [--padding F] [--no-rotate] [--no-fallback] [--json] [--report PATH]");
-    println!("                 Plan chart/fallback coverage for an OBJ mesh");
+    println!("                 Plan chart/fallback coverage for an OBJ, GLTF, or GLB mesh");
 }
 
 fn validate_demo() {
@@ -57,26 +57,26 @@ fn plan_demo() {
 
 fn validate_path(args: &[String]) {
     let Some(path) = args.first() else {
-        eprintln!("validate requires an OBJ path");
+        eprintln!("validate requires an OBJ, GLTF, or GLB path");
         std::process::exit(2);
     };
     let output = parse_output_options(&args[1..]).unwrap_or_else(|err| {
         eprintln!("{err}");
         std::process::exit(2);
     });
-    let obj = load_obj(path).unwrap_or_else(|err| {
+    let asset = load_mesh_asset(path).unwrap_or_else(|err| {
         eprintln!("{err}");
         std::process::exit(1);
     });
-    let report = TopologyValidator::default().validate(&obj.mesh);
-    let uv_metrics = (!obj.face_texcoords.is_empty())
-        .then(|| UvMetrics::evaluate_loop_uvs(&obj.face_texcoords, &obj.texcoords, 1.0e-12));
+    let report = TopologyValidator::default().validate(&asset.mesh);
+    let uv_metrics = (!asset.face_texcoords.is_empty())
+        .then(|| UvMetrics::evaluate_loop_uvs(&asset.face_texcoords, &asset.texcoords, 1.0e-12));
 
     if output.json || output.report_path.is_some() {
         let json = validation_json(
             path,
-            obj.material_names.len(),
-            obj.texcoords.len(),
+            asset.material_names.len(),
+            asset.texcoords.len(),
             &report,
             uv_metrics,
         );
@@ -85,8 +85,8 @@ fn validate_path(args: &[String]) {
         println!("path: {path}");
         println!("vertices: {}", report.vertex_count);
         println!("faces: {}", report.face_count);
-        println!("materials: {}", obj.material_names.len());
-        println!("texcoords: {}", obj.texcoords.len());
+        println!("materials: {}", asset.material_names.len());
+        println!("texcoords: {}", asset.texcoords.len());
         println!("boundary_edges: {}", report.boundary_edges);
         println!("non_manifold_edges: {}", report.non_manifold_edges);
         println!("degenerate_faces: {}", report.degenerate_faces);
@@ -102,19 +102,19 @@ fn validate_path(args: &[String]) {
 
 fn plan_path(args: &[String]) {
     let Some(path) = args.first() else {
-        eprintln!("plan requires an OBJ path");
+        eprintln!("plan requires an OBJ, GLTF, or GLB path");
         std::process::exit(2);
     };
     let (config, output) = parse_plan_args(&args[1..]).unwrap_or_else(|err| {
         eprintln!("{err}");
         std::process::exit(2);
     });
-    let obj = load_obj(path).unwrap_or_else(|err| {
+    let asset = load_mesh_asset(path).unwrap_or_else(|err| {
         eprintln!("{err}");
         std::process::exit(1);
     });
     let pipeline = ProductionPipeline::new(config);
-    let (charts, coverage, report) = pipeline.plan_mesh(&obj.mesh);
+    let (charts, coverage, report) = pipeline.plan_mesh(&asset.mesh);
     let neural_charts = charts
         .iter()
         .filter(|chart| matches!(chart.kind, neuraluv_core::ChartKind::NeuralCandidate))

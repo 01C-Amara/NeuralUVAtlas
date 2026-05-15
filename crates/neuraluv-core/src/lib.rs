@@ -10,7 +10,12 @@ pub mod topology;
 pub mod uv;
 
 pub use chart::{Chart, ChartKind, ChartQuality};
-pub use io::obj::{load_obj, parse_obj, write_obj, ObjMesh};
+pub use io::{
+    gltf::load_gltf,
+    load_mesh_asset,
+    obj::{load_obj, parse_obj, write_obj, ObjMesh},
+    MeshAsset,
+};
 pub use mesh::{Face, Mesh, Vec2, Vec3};
 pub use pack::{
     AtlasPack, Island, PackValidationReport, PackedIsland, PackingOptions, ShelfPacker,

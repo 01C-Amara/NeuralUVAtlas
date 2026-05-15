@@ -74,13 +74,14 @@ The current scaffold already includes dependency-free demo commands:
 neuraluv validate-demo
 neuraluv plan-demo
 neuraluv validate mesh.obj
+neuraluv validate mesh.glb --json
 neuraluv plan mesh.obj
 neuraluv plan mesh.obj --min-chart-faces 32 --atlas-width 1 --atlas-height 1 --padding 0.004
 neuraluv validate mesh.obj --json --report validation.json
 neuraluv plan mesh.obj --json --report plan.json
 ```
 
-The OBJ path is intentionally minimal at this stage: triangular and polygonal faces are supported, polygons are fan-triangulated, material names are recorded from `usemtl`, and texture coordinates are preserved per face corner for loop-level UV validation. Normal indices are tolerated but not yet preserved in the canonical mesh.
+The OBJ path is intentionally minimal at this stage: triangular and polygonal faces are supported, polygons are fan-triangulated, material names are recorded from `usemtl`, and texture coordinates are preserved per face corner for loop-level UV validation. GLTF/GLB ingest supports triangle primitives with positions, first UV set, and material names. Normal indices are tolerated but not yet preserved in the canonical mesh.
 
 ## Relationship To The Paper Repo
 
