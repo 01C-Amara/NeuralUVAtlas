@@ -1,5 +1,5 @@
 use neuraluv_core::{
-    load_obj, Face, Mesh, ProductionConfig, ProductionPipeline, TopologyValidator, Vec3,
+    load_obj, Face, Mesh, ProductionConfig, ProductionPipeline, TopologyValidator, UvMetrics, Vec3,
 };
 
 fn main() {
@@ -64,11 +64,18 @@ fn validate_path(path: Option<&String>) {
     println!("vertices: {}", report.vertex_count);
     println!("faces: {}", report.face_count);
     println!("materials: {}", obj.material_names.len());
+    println!("texcoords: {}", obj.texcoords.len());
     println!("boundary_edges: {}", report.boundary_edges);
     println!("non_manifold_edges: {}", report.non_manifold_edges);
     println!("degenerate_faces: {}", report.degenerate_faces);
     println!("connected_components: {}", report.connected_components);
     println!("usable_for_charting: {}", report.is_usable_for_charting());
+    if !obj.face_texcoords.is_empty() {
+        let uv_metrics = UvMetrics::evaluate_loop_uvs(&obj.face_texcoords, &obj.texcoords, 1.0e-12);
+        println!("uv_faces: {}", uv_metrics.face_count);
+        println!("uv_flipped_triangles: {}", uv_metrics.flipped_triangles);
+        println!("uv_zero_area_triangles: {}", uv_metrics.zero_area_triangles);
+    }
 }
 
 fn plan_path(path: Option<&String>) {

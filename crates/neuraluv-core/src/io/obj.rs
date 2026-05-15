@@ -1,10 +1,12 @@
 use std::{fs, path::Path};
 
-use crate::mesh::{Face, Mesh, Vec3};
+use crate::mesh::{Face, Mesh, Vec2, Vec3};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObjMesh {
     pub mesh: Mesh,
+    pub texcoords: Vec<Vec2>,
+    pub face_texcoords: Vec<Option<[usize; 3]>>,
     pub material_names: Vec<String>,
     pub face_materials: Vec<Option<usize>>,
 }
@@ -30,7 +32,9 @@ pub fn write_obj(mesh: &Mesh) -> String {
 
 pub fn parse_obj(text: &str) -> Result<ObjMesh, String> {
     let mut vertices = Vec::new();
+    let mut texcoords = Vec::new();
     let mut faces = Vec::new();
+    let mut face_texcoords = Vec::new();
     let mut material_names = Vec::new();
     let mut face_materials = Vec::new();
     let mut current_material = None;
@@ -54,6 +58,11 @@ pub fn parse_obj(text: &str) -> Result<ObjMesh, String> {
                 let z = parse_f64(parts.next(), line_number, "z")?;
                 vertices.push(Vec3::new(x, y, z));
             }
+            "vt" => {
+                let u = parse_f64(parts.next(), line_number, "u")?;
+                let v = parse_f64(parts.next(), line_number, "v")?;
+                texcoords.push(Vec2::new(u, v));
+            }
             "usemtl" => {
                 let name = parts
                     .next()
@@ -69,17 +78,31 @@ pub fn parse_obj(text: &str) -> Result<ObjMesh, String> {
                 current_material = Some(material_index);
             }
             "f" => {
-                let indices = parts
-                    .map(|token| parse_obj_index(token, vertices.len(), line_number))
+                let corners = parts
+                    .map(|token| parse_corner(token, vertices.len(), texcoords.len(), line_number))
                     .collect::<Result<Vec<_>, _>>()?;
-                if indices.len() < 3 {
+                if corners.len() < 3 {
                     return Err(format!(
                         "line {line_number}: face has fewer than 3 vertices"
                     ));
                 }
 
-                for i in 1..(indices.len() - 1) {
-                    faces.push(Face([indices[0], indices[i], indices[i + 1]]));
+                for i in 1..(corners.len() - 1) {
+                    faces.push(Face([
+                        corners[0].vertex,
+                        corners[i].vertex,
+                        corners[i + 1].vertex,
+                    ]));
+                    face_texcoords.push(
+                        match (
+                            corners[0].texcoord,
+                            corners[i].texcoord,
+                            corners[i + 1].texcoord,
+                        ) {
+                            (Some(a), Some(b), Some(c)) => Some([a, b, c]),
+                            _ => None,
+                        },
+                    );
                     face_materials.push(current_material);
                 }
             }
@@ -89,6 +112,8 @@ pub fn parse_obj(text: &str) -> Result<ObjMesh, String> {
 
     Ok(ObjMesh {
         mesh: Mesh::new(vertices, faces),
+        texcoords,
+        face_texcoords,
         material_names,
         face_materials,
     })
@@ -101,14 +126,47 @@ fn parse_f64(value: Option<&str>, line_number: usize, field: &str) -> Result<f64
         .map_err(|err| format!("line {line_number}: invalid {field} coordinate: {err}"))
 }
 
-fn parse_obj_index(token: &str, vertex_count: usize, line_number: usize) -> Result<usize, String> {
-    let vertex_token = token
-        .split('/')
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ObjCorner {
+    vertex: usize,
+    texcoord: Option<usize>,
+}
+
+fn parse_corner(
+    token: &str,
+    vertex_count: usize,
+    texcoord_count: usize,
+    line_number: usize,
+) -> Result<ObjCorner, String> {
+    let mut fields = token.split('/');
+    let vertex_token = fields
         .next()
         .ok_or_else(|| format!("line {line_number}: empty face index"))?;
-    let raw_index = vertex_token
+    let texcoord_token = fields.next();
+
+    Ok(ObjCorner {
+        vertex: parse_obj_index(vertex_token, vertex_count, line_number, "vertex")?,
+        texcoord: match texcoord_token {
+            Some("") | None => None,
+            Some(value) => Some(parse_obj_index(
+                value,
+                texcoord_count,
+                line_number,
+                "texcoord",
+            )?),
+        },
+    })
+}
+
+fn parse_obj_index(
+    token: &str,
+    item_count: usize,
+    line_number: usize,
+    label: &str,
+) -> Result<usize, String> {
+    let raw_index = token
         .parse::<isize>()
-        .map_err(|err| format!("line {line_number}: invalid face index '{vertex_token}': {err}"))?;
+        .map_err(|err| format!("line {line_number}: invalid {label} index '{token}': {err}"))?;
 
     if raw_index == 0 {
         return Err(format!("line {line_number}: OBJ indices are 1-based"));
@@ -117,12 +175,12 @@ fn parse_obj_index(token: &str, vertex_count: usize, line_number: usize) -> Resu
     let index = if raw_index > 0 {
         raw_index - 1
     } else {
-        vertex_count as isize + raw_index
+        item_count as isize + raw_index
     };
 
-    if index < 0 || index as usize >= vertex_count {
+    if index < 0 || index as usize >= item_count {
         return Err(format!(
-            "line {line_number}: face index {raw_index} is outside vertex range"
+            "line {line_number}: {label} index {raw_index} is outside range"
         ));
     }
 
@@ -140,12 +198,21 @@ v 0 0 0
 v 1 0 0
 v 1 1 0
 v 0 1 0
+vt 0 0
+vt 1 0
+vt 1 1
+vt 0 1
 usemtl body
-f 1 2 3 4
+f 1/1 2/2 3/3 4/4
 ";
         let parsed = parse_obj(obj).unwrap();
         assert_eq!(parsed.mesh.vertices.len(), 4);
         assert_eq!(parsed.mesh.faces.len(), 2);
+        assert_eq!(parsed.texcoords.len(), 4);
+        assert_eq!(
+            parsed.face_texcoords,
+            vec![Some([0, 1, 2]), Some([0, 2, 3])]
+        );
         assert_eq!(parsed.material_names, vec!["body"]);
         assert_eq!(parsed.face_materials, vec![Some(0), Some(0)]);
     }

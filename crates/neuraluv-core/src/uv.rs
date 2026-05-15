@@ -58,6 +58,54 @@ impl UvMetrics {
         }
     }
 
+    pub fn evaluate_loop_uvs(
+        face_texcoords: &[Option<[usize; 3]>],
+        texcoords: &[Vec2],
+        epsilon: f64,
+    ) -> Self {
+        let mut flipped_triangles = 0;
+        let mut zero_area_triangles = 0;
+        let mut min_signed_area2 = f64::INFINITY;
+
+        for face_uv in face_texcoords {
+            let Some([a, b, c]) = *face_uv else {
+                zero_area_triangles += 1;
+                continue;
+            };
+            let Some(&pa) = texcoords.get(a) else {
+                zero_area_triangles += 1;
+                continue;
+            };
+            let Some(&pb) = texcoords.get(b) else {
+                zero_area_triangles += 1;
+                continue;
+            };
+            let Some(&pc) = texcoords.get(c) else {
+                zero_area_triangles += 1;
+                continue;
+            };
+
+            let area2 = signed_area2(pa, pb, pc);
+            min_signed_area2 = min_signed_area2.min(area2);
+            if area2 < -epsilon {
+                flipped_triangles += 1;
+            } else if area2.abs() <= epsilon {
+                zero_area_triangles += 1;
+            }
+        }
+
+        if min_signed_area2 == f64::INFINITY {
+            min_signed_area2 = 0.0;
+        }
+
+        Self {
+            face_count: face_texcoords.len(),
+            flipped_triangles,
+            zero_area_triangles,
+            min_signed_area2,
+        }
+    }
+
     pub fn is_locally_valid(&self) -> bool {
         self.flipped_triangles == 0 && self.zero_area_triangles == 0
     }
@@ -88,6 +136,17 @@ mod tests {
             Vec2::new(1.0, 0.0),
         ]);
         let metrics = UvMetrics::evaluate(&mesh, &uv, 1.0e-12);
+        assert_eq!(metrics.flipped_triangles, 1);
+    }
+
+    #[test]
+    fn evaluates_loop_uvs() {
+        let texcoords = vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(0.0, 1.0),
+        ];
+        let metrics = UvMetrics::evaluate_loop_uvs(&[Some([0, 2, 1])], &texcoords, 1.0e-12);
         assert_eq!(metrics.flipped_triangles, 1);
     }
 }
