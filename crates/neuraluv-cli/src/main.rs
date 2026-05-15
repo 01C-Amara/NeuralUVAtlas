@@ -208,6 +208,11 @@ fn unwrap_path(args: &[String]) {
     let pipeline = ProductionPipeline::new(config);
     let plan = pipeline.plan_mesh_with_pack(&asset.mesh);
     let output_asset = build_packed_fallback_atlas(&asset, &plan.charts, &plan.pack);
+    let output_uv_metrics = UvMetrics::evaluate_loop_uvs(
+        &output_asset.face_texcoords,
+        &output_asset.texcoords,
+        1.0e-12,
+    );
 
     write_obj_bundle(&output_asset, &output_obj);
 
@@ -234,12 +239,14 @@ fn unwrap_path(args: &[String]) {
         fallback_charts,
         plan.coverage.to_json(),
         plan.report.to_json(),
+        output_uv_metrics.to_json(),
     );
     emit_output(&json, &output);
     if !output.json {
         println!("wrote: {output_obj}");
         println!("status: {:?}", plan.report.status);
         println!("coverage_ratio: {:.6}", plan.coverage.coverage_ratio());
+        println!("output_uv_valid: {}", output_uv_metrics.is_locally_valid());
     }
 }
 
@@ -514,6 +521,7 @@ fn unwrap_json(
     fallback_charts: usize,
     coverage_json: String,
     pipeline_json: String,
+    output_uv_metrics_json: String,
 ) -> String {
     format!(
         concat!(
@@ -525,6 +533,7 @@ fn unwrap_json(
             "\"fallback_charts\":{},",
             "\"coverage\":{},",
             "\"pipeline\":{}",
+            ",\"output_uv_metrics\":{}",
             "}}"
         ),
         escape_json(input_path),
@@ -533,7 +542,8 @@ fn unwrap_json(
         neural_charts,
         fallback_charts,
         coverage_json,
-        pipeline_json
+        pipeline_json,
+        output_uv_metrics_json
     )
 }
 
