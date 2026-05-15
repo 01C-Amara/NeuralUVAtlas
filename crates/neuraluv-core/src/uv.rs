@@ -1,4 +1,7 @@
-use crate::mesh::{Face, Mesh, Vec2};
+use crate::{
+    mesh::{Face, Mesh, Vec2},
+    report::finite_json_number,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct UvSet {
@@ -108,6 +111,25 @@ impl UvMetrics {
 
     pub fn is_locally_valid(&self) -> bool {
         self.flipped_triangles == 0 && self.zero_area_triangles == 0
+    }
+
+    pub fn to_json(&self) -> String {
+        format!(
+            concat!(
+                "{{",
+                "\"face_count\":{},",
+                "\"flipped_triangles\":{},",
+                "\"zero_area_triangles\":{},",
+                "\"min_signed_area2\":{},",
+                "\"locally_valid\":{}",
+                "}}"
+            ),
+            self.face_count,
+            self.flipped_triangles,
+            self.zero_area_triangles,
+            finite_json_number(self.min_signed_area2),
+            self.is_locally_valid()
+        )
     }
 }
 

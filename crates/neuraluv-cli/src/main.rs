@@ -1,6 +1,8 @@
 use neuraluv_core::{
-    load_obj, Face, Mesh, ProductionConfig, ProductionPipeline, TopologyValidator, UvMetrics, Vec3,
+    escape_json, load_obj, Face, Mesh, ProductionConfig, ProductionPipeline, TopologyValidator,
+    UvMetrics, Vec3,
 };
+use std::fs;
 
 fn main() {
     let args = std::env::args().collect::<Vec<_>>();
@@ -8,7 +10,7 @@ fn main() {
         Some("help") | None => print_help(),
         Some("validate-demo") => validate_demo(),
         Some("plan-demo") => plan_demo(),
-        Some("validate") => validate_path(args.get(2)),
+        Some("validate") => validate_path(&args[2..]),
         Some("plan") => plan_path(&args[2..]),
         Some(other) => {
             eprintln!("unknown command: {other}");
@@ -25,8 +27,11 @@ fn print_help() {
     println!("  help           Show this message");
     println!("  validate-demo  Run topology validation on a built-in square mesh");
     println!("  plan-demo      Run the production planning skeleton on a built-in mesh");
-    println!("  validate OBJ   Validate an OBJ mesh");
-    println!("  plan OBJ [--min-chart-faces N] [--padding F] [--no-fallback]");
+    println!("  validate OBJ [--json] [--report PATH]");
+    println!("                 Validate an OBJ mesh");
+    println!(
+        "  plan OBJ [--min-chart-faces N] [--padding F] [--no-fallback] [--json] [--report PATH]"
+    );
     println!("                 Plan chart/fallback coverage for an OBJ mesh");
 }
 
@@ -51,31 +56,48 @@ fn plan_demo() {
     println!("status: {:?}", report.status);
 }
 
-fn validate_path(path: Option<&String>) {
-    let Some(path) = path else {
+fn validate_path(args: &[String]) {
+    let Some(path) = args.first() else {
         eprintln!("validate requires an OBJ path");
         std::process::exit(2);
     };
+    let output = parse_output_options(&args[1..]).unwrap_or_else(|err| {
+        eprintln!("{err}");
+        std::process::exit(2);
+    });
     let obj = load_obj(path).unwrap_or_else(|err| {
         eprintln!("{err}");
         std::process::exit(1);
     });
     let report = TopologyValidator::default().validate(&obj.mesh);
-    println!("path: {path}");
-    println!("vertices: {}", report.vertex_count);
-    println!("faces: {}", report.face_count);
-    println!("materials: {}", obj.material_names.len());
-    println!("texcoords: {}", obj.texcoords.len());
-    println!("boundary_edges: {}", report.boundary_edges);
-    println!("non_manifold_edges: {}", report.non_manifold_edges);
-    println!("degenerate_faces: {}", report.degenerate_faces);
-    println!("connected_components: {}", report.connected_components);
-    println!("usable_for_charting: {}", report.is_usable_for_charting());
-    if !obj.face_texcoords.is_empty() {
-        let uv_metrics = UvMetrics::evaluate_loop_uvs(&obj.face_texcoords, &obj.texcoords, 1.0e-12);
-        println!("uv_faces: {}", uv_metrics.face_count);
-        println!("uv_flipped_triangles: {}", uv_metrics.flipped_triangles);
-        println!("uv_zero_area_triangles: {}", uv_metrics.zero_area_triangles);
+    let uv_metrics = (!obj.face_texcoords.is_empty())
+        .then(|| UvMetrics::evaluate_loop_uvs(&obj.face_texcoords, &obj.texcoords, 1.0e-12));
+
+    if output.json || output.report_path.is_some() {
+        let json = validation_json(
+            path,
+            obj.material_names.len(),
+            obj.texcoords.len(),
+            &report,
+            uv_metrics,
+        );
+        emit_output(&json, &output);
+    } else {
+        println!("path: {path}");
+        println!("vertices: {}", report.vertex_count);
+        println!("faces: {}", report.face_count);
+        println!("materials: {}", obj.material_names.len());
+        println!("texcoords: {}", obj.texcoords.len());
+        println!("boundary_edges: {}", report.boundary_edges);
+        println!("non_manifold_edges: {}", report.non_manifold_edges);
+        println!("degenerate_faces: {}", report.degenerate_faces);
+        println!("connected_components: {}", report.connected_components);
+        println!("usable_for_charting: {}", report.is_usable_for_charting());
+        if let Some(uv_metrics) = uv_metrics {
+            println!("uv_faces: {}", uv_metrics.face_count);
+            println!("uv_flipped_triangles: {}", uv_metrics.flipped_triangles);
+            println!("uv_zero_area_triangles: {}", uv_metrics.zero_area_triangles);
+        }
     }
 }
 
@@ -84,7 +106,7 @@ fn plan_path(args: &[String]) {
         eprintln!("plan requires an OBJ path");
         std::process::exit(2);
     };
-    let config = parse_plan_config(&args[1..]).unwrap_or_else(|err| {
+    let (config, output) = parse_plan_args(&args[1..]).unwrap_or_else(|err| {
         eprintln!("{err}");
         std::process::exit(2);
     });
@@ -108,20 +130,33 @@ fn plan_path(args: &[String]) {
         })
         .count();
 
-    println!("path: {path}");
-    println!("charts: {}", charts.len());
-    println!("neural_charts: {neural_charts}");
-    println!("fallback_charts: {fallback_charts}");
-    println!("input_faces: {}", coverage.input_faces);
-    println!("neural_faces: {}", coverage.neural_faces);
-    println!("fallback_faces: {}", coverage.fallback_faces);
-    println!("coverage_ratio: {:.6}", coverage.coverage_ratio());
-    println!("atlas_occupancy: {:.6}", report.atlas_occupancy);
-    println!("status: {:?}", report.status);
+    if output.json || output.report_path.is_some() {
+        let json = plan_json(
+            path,
+            charts.len(),
+            neural_charts,
+            fallback_charts,
+            coverage.to_json(),
+            report.to_json(),
+        );
+        emit_output(&json, &output);
+    } else {
+        println!("path: {path}");
+        println!("charts: {}", charts.len());
+        println!("neural_charts: {neural_charts}");
+        println!("fallback_charts: {fallback_charts}");
+        println!("input_faces: {}", coverage.input_faces);
+        println!("neural_faces: {}", coverage.neural_faces);
+        println!("fallback_faces: {}", coverage.fallback_faces);
+        println!("coverage_ratio: {:.6}", coverage.coverage_ratio());
+        println!("atlas_occupancy: {:.6}", report.atlas_occupancy);
+        println!("status: {:?}", report.status);
+    }
 }
 
-fn parse_plan_config(args: &[String]) -> Result<ProductionConfig, String> {
+fn parse_plan_args(args: &[String]) -> Result<(ProductionConfig, OutputOptions), String> {
     let mut config = ProductionConfig::default();
+    let mut output = OutputOptions::default();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -147,10 +182,118 @@ fn parse_plan_config(args: &[String]) -> Result<ProductionConfig, String> {
                 config.allow_fallback = false;
                 i += 1;
             }
+            "--json" => {
+                output.json = true;
+                i += 1;
+            }
+            "--report" => {
+                output.report_path = Some(
+                    args.get(i + 1)
+                        .ok_or_else(|| "--report requires a path".to_string())?
+                        .clone(),
+                );
+                i += 2;
+            }
             other => return Err(format!("unknown plan option: {other}")),
         }
     }
-    Ok(config)
+    Ok((config, output))
+}
+
+#[derive(Debug, Clone, Default)]
+struct OutputOptions {
+    json: bool,
+    report_path: Option<String>,
+}
+
+fn parse_output_options(args: &[String]) -> Result<OutputOptions, String> {
+    let mut output = OutputOptions::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => {
+                output.json = true;
+                i += 1;
+            }
+            "--report" => {
+                output.report_path = Some(
+                    args.get(i + 1)
+                        .ok_or_else(|| "--report requires a path".to_string())?
+                        .clone(),
+                );
+                i += 2;
+            }
+            other => return Err(format!("unknown output option: {other}")),
+        }
+    }
+    Ok(output)
+}
+
+fn emit_output(json: &str, output: &OutputOptions) {
+    if let Some(path) = &output.report_path {
+        fs::write(path, json).unwrap_or_else(|err| {
+            eprintln!("failed to write report {path}: {err}");
+            std::process::exit(1);
+        });
+    }
+    if output.json {
+        println!("{json}");
+    }
+}
+
+fn validation_json(
+    path: &str,
+    material_count: usize,
+    texcoord_count: usize,
+    topology: &neuraluv_core::TopologyReport,
+    uv_metrics: Option<UvMetrics>,
+) -> String {
+    format!(
+        concat!(
+            "{{",
+            "\"path\":\"{}\",",
+            "\"materials\":{},",
+            "\"texcoords\":{},",
+            "\"topology\":{},",
+            "\"uv_metrics\":{}",
+            "}}"
+        ),
+        escape_json(path),
+        material_count,
+        texcoord_count,
+        topology.to_json(),
+        uv_metrics
+            .map(|metrics| metrics.to_json())
+            .unwrap_or_else(|| "null".to_string())
+    )
+}
+
+fn plan_json(
+    path: &str,
+    charts: usize,
+    neural_charts: usize,
+    fallback_charts: usize,
+    coverage_json: String,
+    pipeline_json: String,
+) -> String {
+    format!(
+        concat!(
+            "{{",
+            "\"path\":\"{}\",",
+            "\"charts\":{},",
+            "\"neural_charts\":{},",
+            "\"fallback_charts\":{},",
+            "\"coverage\":{},",
+            "\"pipeline\":{}",
+            "}}"
+        ),
+        escape_json(path),
+        charts,
+        neural_charts,
+        fallback_charts,
+        coverage_json,
+        pipeline_json
+    )
 }
 
 fn demo_mesh() -> Mesh {

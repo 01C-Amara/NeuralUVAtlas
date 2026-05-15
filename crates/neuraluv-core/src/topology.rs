@@ -23,6 +23,35 @@ impl TopologyReport {
             && self.degenerate_faces == 0
             && self.non_manifold_edges == 0
     }
+
+    pub fn to_json(&self) -> String {
+        format!(
+            concat!(
+                "{{",
+                "\"vertex_count\":{},",
+                "\"face_count\":{},",
+                "\"invalid_face_indices\":{},",
+                "\"duplicate_index_faces\":{},",
+                "\"degenerate_faces\":{},",
+                "\"unreferenced_vertices\":{},",
+                "\"boundary_edges\":{},",
+                "\"non_manifold_edges\":{},",
+                "\"connected_components\":{},",
+                "\"usable_for_charting\":{}",
+                "}}"
+            ),
+            self.vertex_count,
+            self.face_count,
+            self.invalid_face_indices,
+            self.duplicate_index_faces,
+            self.degenerate_faces,
+            self.unreferenced_vertices,
+            self.boundary_edges,
+            self.non_manifold_edges,
+            self.connected_components,
+            self.is_usable_for_charting()
+        )
+    }
 }
 
 pub struct TopologyValidator {

@@ -44,6 +44,25 @@ impl CoverageSummary {
             self.total_output_faces() as f64 / self.input_faces as f64
         }
     }
+
+    pub fn to_json(self) -> String {
+        format!(
+            concat!(
+                "{{",
+                "\"input_faces\":{},",
+                "\"neural_faces\":{},",
+                "\"fallback_faces\":{},",
+                "\"total_output_faces\":{},",
+                "\"coverage_ratio\":{}",
+                "}}"
+            ),
+            self.input_faces,
+            self.neural_faces,
+            self.fallback_faces,
+            self.total_output_faces(),
+            self.coverage_ratio()
+        )
+    }
 }
 
 pub struct ProductionPipeline {
