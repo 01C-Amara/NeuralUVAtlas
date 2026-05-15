@@ -32,4 +32,4 @@ pub use pack::{
 pub use pipeline::{CoverageSummary, ProductionConfig, ProductionPipeline, ProductionPlan};
 pub use report::{escape_json, finite_json_number, PipelineReport, StageReport, StageStatus};
 pub use topology::{connected_face_components, TopologyReport, TopologyValidator};
-pub use uv::{UvMetrics, UvSet};
+pub use uv::{UvMetrics, UvQualityMetrics, UvSet};

@@ -1,7 +1,7 @@
 use neuraluv_core::{
     build_packed_atlas_with_options_and_report, escape_json, load_mesh_asset, write_mtl_asset,
     write_obj_asset_with_mtl, AtlasBuildOptions, AtlasSolverBackend, Face, Mesh, ProductionConfig,
-    ProductionPipeline, TopologyValidator, UvMetrics, Vec3,
+    ProductionPipeline, TopologyValidator, UvMetrics, UvQualityMetrics, Vec3,
 };
 use std::{fs, path::Path, process::Command};
 
@@ -229,6 +229,11 @@ fn unwrap_path(args: &[String]) {
             &output_asset.texcoords,
             1.0e-12,
         );
+        let output_quality_metrics = UvQualityMetrics::evaluate_loop_uvs(
+            &output_asset.mesh,
+            &output_asset.face_texcoords,
+            &output_asset.texcoords,
+        );
         let neural_charts = count_neural_charts(&plan.charts);
         let fallback_charts = count_fallback_charts(&plan.charts);
         let json = unwrap_external_json(
@@ -243,6 +248,7 @@ fn unwrap_path(args: &[String]) {
             plan.coverage.to_json(),
             plan.report.to_json(),
             output_uv_metrics.to_json(),
+            output_quality_metrics.to_json(),
         );
         emit_output(&json, &options.output);
         if !options.output.json {
@@ -254,6 +260,7 @@ fn unwrap_path(args: &[String]) {
         }
         if options.output.strict
             && (!output_uv_metrics.is_locally_valid()
+                || !output_quality_metrics.is_finite()
                 || matches!(plan.report.status, neuraluv_core::StageStatus::Failed))
         {
             std::process::exit(1);
@@ -267,6 +274,11 @@ fn unwrap_path(args: &[String]) {
         &output_asset.face_texcoords,
         &output_asset.texcoords,
         1.0e-12,
+    );
+    let output_quality_metrics = UvQualityMetrics::evaluate_loop_uvs(
+        &output_asset.mesh,
+        &output_asset.face_texcoords,
+        &output_asset.texcoords,
     );
 
     write_obj_bundle(&output_asset, &output_obj);
@@ -283,6 +295,7 @@ fn unwrap_path(args: &[String]) {
         plan.report.to_json(),
         atlas_report.to_json(),
         output_uv_metrics.to_json(),
+        output_quality_metrics.to_json(),
     );
     emit_output(&json, &options.output);
     if !options.output.json {
@@ -293,6 +306,7 @@ fn unwrap_path(args: &[String]) {
     }
     if options.output.strict
         && (!output_uv_metrics.is_locally_valid()
+            || !output_quality_metrics.is_finite()
             || matches!(plan.report.status, neuraluv_core::StageStatus::Failed))
     {
         std::process::exit(1);
@@ -730,6 +744,7 @@ fn unwrap_json(
     pipeline_json: String,
     atlas_report_json: String,
     output_uv_metrics_json: String,
+    output_quality_metrics_json: String,
 ) -> String {
     format!(
         concat!(
@@ -743,6 +758,7 @@ fn unwrap_json(
             "\"pipeline\":{}",
             ",\"atlas_writeback\":{}",
             ",\"output_uv_metrics\":{}",
+            ",\"output_quality_metrics\":{}",
             "}}"
         ),
         escape_json(input_path),
@@ -753,7 +769,8 @@ fn unwrap_json(
         coverage_json,
         pipeline_json,
         atlas_report_json,
-        output_uv_metrics_json
+        output_uv_metrics_json,
+        output_quality_metrics_json
     )
 }
 
@@ -769,6 +786,7 @@ fn unwrap_external_json(
     coverage_json: String,
     pipeline_json: String,
     output_uv_metrics_json: String,
+    output_quality_metrics_json: String,
 ) -> String {
     format!(
         concat!(
@@ -784,6 +802,7 @@ fn unwrap_external_json(
             "\"coverage\":{},",
             "\"pipeline\":{}",
             ",\"output_uv_metrics\":{}",
+            ",\"output_quality_metrics\":{}",
             "}}"
         ),
         escape_json(input_path),
@@ -800,7 +819,8 @@ fn unwrap_external_json(
         fallback_charts,
         coverage_json,
         pipeline_json,
-        output_uv_metrics_json
+        output_uv_metrics_json,
+        output_quality_metrics_json
     )
 }
 
