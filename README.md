@@ -83,7 +83,7 @@ neuraluv plan mesh.obj --json --report plan.json
 neuraluv export-obj mesh.glb canonical.obj   # also writes canonical.mtl
 ```
 
-The OBJ path is intentionally minimal at this stage: triangular and polygonal faces are supported, polygons are fan-triangulated, material names are recorded from `usemtl`, and texture coordinates plus normals are preserved per face corner for downstream loop-level validation/export. `export-obj` writes both a canonical OBJ and a simple MTL sidecar. `unwrap` runs native topology planning, fallback charting, max-rects packing, and writes fresh packed loop UVs to OBJ/MTL. GLTF/GLB ingest supports triangle primitives with scene/node transforms, positions, first UV set, normals, and material names.
+The OBJ path is intentionally minimal at this stage: triangular and polygonal faces are supported, polygons are fan-triangulated, material names are recorded from `usemtl`, and texture coordinates plus normals are preserved per face corner for downstream loop-level validation/export. `export-obj` writes both a canonical OBJ and a simple MTL sidecar. `unwrap` runs native topology planning, chart-level planar projection where valid, per-face fallback where needed, max-rects packing, and writes fresh packed loop UVs to OBJ/MTL. GLTF/GLB ingest supports triangle primitives with scene/node transforms, positions, first UV set, normals, and material names.
 
 ## Relationship To The Paper Repo
 

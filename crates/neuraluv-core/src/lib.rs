@@ -10,7 +10,7 @@ pub mod report;
 pub mod topology;
 pub mod uv;
 
-pub use atlas::build_packed_fallback_atlas;
+pub use atlas::{build_packed_atlas, build_packed_fallback_atlas};
 pub use chart::{Chart, ChartKind, ChartQuality};
 pub use io::{
     gltf::load_gltf,
