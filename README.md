@@ -1,111 +1,291 @@
 # NeuralUVAtlas
 
-Production-oriented UV atlas package inspired by the Neural UV Reparameterization research prototype.
+`NeuralUVAtlas` is the production-oriented UV atlas package derived from the
+Neural UV Reparameterization research prototype. The goal of this repository is
+not just to reproduce the paper result, but to ship a deterministic batch
+pipeline that can ingest real assets, produce UVs, validate them, and report
+exactly what happened.
 
-This repo is intentionally separate from the paper code. The paper repo should remain reproducible and easy to inspect; this package can be engineered for speed, robust mesh IO, native packing, and application integration.
+The code is Rust-first. The paper repository remains the high-fidelity research
+reference; this repository owns the native production data model, CLI, packing,
+validation, fallback behavior, and integration surface.
 
-## Goals
+## Current Status
 
-- Full raw-mesh coverage with explicit validity reporting.
-- Zero local flipped UV triangles after repair, cutting, solve, fallback, and packing.
-- Production-quality atlas packing: padding, rotation, texel density, material groups, UDIMs, overlap checks.
-- Fast native implementation in Rust, with C/C++/Python bindings where needed.
-- Deterministic command-line behavior suitable for batch asset pipelines.
+Implemented today:
 
-## Proposed Architecture
+- OBJ ingest/export with fan triangulation, material names, loop UVs, loop
+  normals, and OBJ/MTL sidecar writing.
+- GLTF/GLB ingest for triangle primitives with scene/node transforms, positions,
+  first UV set, transformed normals, and material names.
+- Topology validation: invalid indices, duplicate-index faces, degenerate faces,
+  unreferenced vertices, boundary edges, non-manifold edges, connected
+  components.
+- Loop-level UV validation: flipped triangles, zero-area UV triangles, missing
+  UV faces, invalid UV indices, and non-finite UVs.
+- Geometry-aware UV quality metrics: symmetric Dirichlet, conformal distortion,
+  area distortion variance, determinant range, and flip counts.
+- Component-aware chart planning with explicit fallback accounting.
+- Deterministic max-rects packing with padding, 90-degree rotation, occupancy,
+  overlap checks, and out-of-bounds checks.
+- Native atlas writeback to OBJ/MTL with fresh packed loop UVs.
+- Native solver modes: `auto`, `classic`, `neural-native`, and `per-face`.
+- External paper solver mode: `paper-neural`, using the adapter in the research
+  repo.
+- Strict CI-friendly exits for validation and unwrap commands.
+- Regression fixtures for valid OBJ, non-manifold fallback, missing UVs, and
+  flipped UVs.
 
-- `neuraluv-core`: Rust core geometry library.
-- `neuraluv-cli`: command-line tool for batch unwrapping and validation.
-- `neuraluv-pack`: future high-performance island packer crate.
-- `neuraluv-ffi`: future C ABI for DCC/tool integrations.
-- `neuraluv-python`: future Python bindings for research interoperability.
+Not production-complete yet:
 
-## Rust First, C++ Where It Earns Its Keep
+- No automatic seam cutting for closed meshes into high-quality disk charts.
+- No robust mesh repair/remeshing for arbitrary generated fragments beyond
+  conservative validation and fallback.
+- No polygon-outline island packing, texel-density targets, UDIM output, or
+  material-group scale constraints yet.
+- `neural-native` is a native SIREN warm-start fitter against the validated
+  harmonic target; it is not yet a full native port of the paper optimizer with
+  LBO spectral features and stable Dirichlet optimization.
+- Output writing is OBJ/MTL; GLB/GLTF writeback is not implemented yet.
+- PLY/STL ingest is not implemented yet.
+- The Amara/Thingi regression assets are not bundled in this repo.
 
-Rust is the default implementation language for the production core because the hardest parts of this package are topology bookkeeping, deterministic validation, and keeping invalid generated meshes from corrupting the pipeline. Those are exactly the places where ownership, explicit error handling, and dependency-light crates pay off. C++ remains useful at the boundaries: wrapping mature geometry kernels, integrating with existing DCC/plugin SDKs, or providing a C ABI for applications that cannot link Rust directly.
+## Repository Layout
 
-The intended split is therefore:
+```text
+Cargo.toml
+crates/
+  neuraluv-core/      Native geometry, IO, topology, UV, chart, pack, atlas, pipeline code
+  neuraluv-cli/       Batch CLI wrapper around neuraluv-core
+docs/
+  production_strategy.md
+fixtures/
+  simple_quad.obj
+  non_manifold_fragment.obj
+  missing_loop_uv.obj
+  flipped_loop_uv.obj
+```
 
-- Rust: mesh/topology model, validation reports, chart orchestration, packing, CLI, regression tests.
-- Optional C++: robust remeshing/boolean kernels or third-party packers when they outperform native code.
-- Optional Python/Torch: research neural refinement path, kept out of the fast production default.
+The main core modules are:
 
-## Production Roadmap
+- `io`: OBJ and GLTF/GLB loading, OBJ/MTL writing.
+- `mesh`: basic triangle mesh and vector types.
+- `topology`: mesh validity and connected face components.
+- `uv`: UV validity and distortion metrics.
+- `chart`: chart records and quality summaries.
+- `pack`: shelf and max-rects packers.
+- `atlas`: solver dispatch, chart UV generation, fallback writeback.
+- `pipeline`: production planning, coverage accounting, pack generation.
 
-1. Mesh IO and validation
-   - Load OBJ, GLB/GLTF, PLY, STL.
-   - Preserve material groups and existing UV metadata.
-   - Report non-manifold edges, degenerate faces, tiny components, and boundary loops.
+## Build And Test
 
-2. Repair and chart proposal
-   - Conservative deterministic repair first.
-   - Split connected components.
-   - Cut closed manifolds to disk candidates.
-   - Recut invalid or low-quality charts around bad determinant regions.
+```bash
+cd /projects/sadegh/NeuralUVAtlas
+cargo build
+cargo test
+```
 
-3. Parameterization backend
-   - Use explicit solver modes instead of hidden fallback behavior.
-   - Start with native classical projection/fallback for production throughput.
-   - Keep the paper neural chart solver behind an external adapter contract.
-   - Always expose per-chart metrics: flips, determinant, conformal stretch, area distortion.
+Run the CLI from Cargo:
+
+```bash
+cargo run -q -p neuraluv-cli -- help
+```
+
+Or use the built binary:
+
+```bash
+./target/debug/neuraluv help
+```
+
+## CLI
+
+```text
+neuraluv validate MESH [--json] [--report PATH] [--strict]
+neuraluv plan MESH [--min-chart-faces N] [--atlas-width F] [--atlas-height F]
+                [--padding F] [--no-rotate] [--no-fallback] [--json] [--report PATH]
+neuraluv export-obj MESH OUT.obj
+neuraluv unwrap MESH --out OUT.obj [--solver auto|classic|neural-native|per-face|paper-neural]
+                [--paper-runner PATH] [--external-arg VALUE] [--json] [--report PATH] [--strict]
+```
+
+Examples:
+
+```bash
+cargo run -q -p neuraluv-cli -- validate fixtures/simple_quad.obj --json
+
+cargo run -q -p neuraluv-cli -- plan fixtures/simple_quad.obj \
+  --atlas-width 1 --atlas-height 1 --padding 0.004 --json
+
+cargo run -q -p neuraluv-cli -- unwrap fixtures/simple_quad.obj \
+  --out /tmp/simple_atlas.obj --solver classic --strict --json
+
+cargo run -q -p neuraluv-cli -- unwrap fixtures/simple_quad.obj \
+  --out /tmp/simple_neural_native.obj --solver neural-native --strict --json
+
+cargo run -q -p neuraluv-cli -- unwrap fixtures/non_manifold_fragment.obj \
+  --out /tmp/non_manifold_fallback.obj --solver per-face --strict --json
+
+cargo run -q -p neuraluv-cli -- export-obj input.glb canonical.obj
+```
+
+`export-obj` also writes a matching `.mtl` sidecar.
+
+## Solver Modes
+
+`auto`
+
+Uses the native harmonic/Tutte chart solve where the chart is suitable. If the
+solve is invalid or the chart is a forced fallback chart, it writes per-face UV
+fallback cells. This is the default production-safe mode.
+
+`classic`, `classic-planar`, `planar`
+
+Uses the native cotangent-weighted harmonic chart solver. Boundary vertices are
+mapped to a convex circle by boundary arclength; interior vertices are solved by
+positive cotangent-style relaxation with uniform fallback weights. Invalid
+results fall back to per-face cells.
+
+`neural-native`
+
+Uses a native Rust SIREN warm-start fitter. It first computes the validated
+harmonic target, then fits a small sinusoidal network over normalized 3D vertex
+coordinates. The neural result is accepted only if local UV validation passes;
+otherwise the validated harmonic target is kept. This is native and dependency
+light, but it is intentionally conservative.
+
+`per-face`
+
+Writes one small UV triangle cell per face. This gives deterministic full
+coverage and local validity for pathological fragments, but it creates many
+islands and is not intended as a high-quality artist-facing unwrap.
+
+`paper-neural`
+
+Calls an external executable with:
+
+```text
+--input INPUT_PATH --output OUTPUT_PATH
+```
+
+Repeated `--external-arg VALUE` entries are forwarded before `--input` and
+`--output`. The intended adapter is:
+
+```bash
+../NeuralUVReparameterization/scripts/paper_neural_solver_adapter.py
+```
+
+Example:
+
+```bash
+cargo run -q -p neuraluv-cli -- unwrap fixtures/simple_quad.obj \
+  --out /tmp/paper_neural.obj \
+  --solver paper-neural \
+  --paper-runner ../NeuralUVReparameterization/scripts/paper_neural_solver_adapter.py \
+  --external-arg --iterations --external-arg 500 \
+  --external-arg --device --external-arg cuda \
+  --strict --json
+```
+
+The child solver output is captured so CLI `--json` remains parseable. If the
+child fails, stdout/stderr are printed with the failure.
+
+## Reports
+
+`unwrap --json` returns a single JSON object with:
+
+- `coverage`: input faces, neural/fallback faces, output faces, coverage ratio.
+- `pipeline`: stage statuses and notes for topology, components, packing, and
+  pack validation.
+- `atlas_writeback`: native atlas solver stats for native modes.
+- `output_uv_metrics`: local loop-UV validity.
+- `output_quality_metrics`: geometry-aware distortion metrics.
+
+For `paper-neural`, the report includes `solver`, `external_solver`, and
+`external_args` instead of `atlas_writeback`.
+
+Use `--report report.json` to write the same JSON to disk. Use `--strict` for CI
+or batch jobs: invalid topology/UVs or failed unwrap validation produce a
+non-zero exit code.
+
+## What Remains To Complete The Pipeline
+
+The remaining work is mostly about chart construction and production polish, not
+the basic unwrap/write/validate loop.
+
+1. Robust mesh repair
+
+   Add deterministic cleanup for duplicated vertices, tiny slivers,
+   near-degenerate triangles, inconsistent winding, isolated fragments, and
+   non-manifold local neighborhoods. The current pipeline detects these cases
+   and can fall back, but it does not yet repair them into better charts.
+
+2. Automatic seam cutting
+
+   Add a native chart proposal system for closed or high-genus meshes. The
+   current planner splits connected components but does not generate optimized
+   seams. Production needs disk-chart extraction, recutting around bad
+   determinant regions, and retry/split logic for low-quality charts.
+
+3. Full native paper-method parity
+
+   `neural-native` is native and useful, but a full port of the paper solver
+   still needs:
+
+   - cotangent Laplacian and mass matrix assembly,
+   - LBO eigenfeature extraction,
+   - bandwidth-controlled SIREN with the paper architecture,
+   - Adam or equivalent optimizer,
+   - stable symmetric Dirichlet loss with smooth determinant extension,
+   - injectivity schedule and flip rejection/backtracking,
+   - parity tests against the Python adapter on compact charts.
 
 4. Production packing
-   - Polygonal island packing with rotation.
-   - Texel-density constraints and per-material scale groups.
-   - Pixel padding and mip-safe dilation margins.
-   - Multi-atlas and UDIM output.
-   - Post-pack overlap and degenerate UV checks.
 
-5. Regression suite
-   - The five failed xatlas-cut charts from the paper.
-   - The 25-asset Amara Spatial pilot.
-   - Synthetic non-manifold, sliver, and tiny-component stress cases.
+   The max-rects packer is deterministic and validated, but it packs rectangular
+   island bounds. A production atlas should add polygon-outline packing,
+   configurable pixel padding, mip-safe dilation margins, texel-density targets,
+   material-group scale preservation, multi-atlas output, and UDIM layout.
 
-## Initial CLI Sketch
+5. Output formats
 
-```bash
-neuraluv unwrap input.glb --out output.glb --report report.json
-neuraluv validate output.glb --strict
-neuraluv pack charts/*.obj --texel-density 512 --padding-px 8 --out atlas.obj
-```
+   Add GLB/GLTF writeback, and optionally USD/FBX integration through a narrow
+   adapter. OBJ/MTL is currently the implemented output path.
 
-The current scaffold already includes dependency-free demo commands:
+6. Regression assets and benchmarks
 
-```bash
-neuraluv validate-demo
-neuraluv plan-demo
-neuraluv validate mesh.obj
-neuraluv validate mesh.glb --json
-neuraluv unwrap mesh.glb --out atlas.obj --json --report report.json
-neuraluv unwrap mesh.obj --out atlas.obj --solver classic --strict
-neuraluv unwrap mesh.obj --out atlas.obj --solver neural-native --strict
-neuraluv unwrap mesh.obj --out atlas.obj --solver per-face --strict
-neuraluv unwrap chart.obj --out neural.obj --solver paper-neural \
-  --paper-runner ../NeuralUVReparameterization/scripts/paper_neural_solver_adapter.py \
-  --external-arg --iterations --external-arg 500 --external-arg --device --external-arg cuda \
-  --strict
-neuraluv validate atlas.obj --strict
-neuraluv plan mesh.obj
-neuraluv plan mesh.obj --min-chart-faces 32 --atlas-width 1 --atlas-height 1 --padding 0.004
-neuraluv validate mesh.obj --json --report validation.json
-neuraluv plan mesh.obj --json --report plan.json
-neuraluv export-obj mesh.glb canonical.obj   # also writes canonical.mtl
-```
+   Add redistributable reduced fixtures for:
 
-The OBJ path is intentionally minimal at this stage: triangular and polygonal faces are supported, polygons are fan-triangulated, material names are recorded from `usemtl`, and texture coordinates plus normals are preserved per face corner for downstream loop-level validation/export. `export-obj` writes both a canonical OBJ and a simple MTL sidecar. `unwrap` runs topology planning, max-rects packing, and one of the explicit solver modes below, then validates the generated loop UVs before returning.
+   - the five xatlas-cut failures from the paper,
+   - the 25-asset Amara Spatial pilot categories,
+   - synthetic sliver, tiny-component, closed-manifold, and multi-material cases.
 
-Solver modes:
+7. API/FFI surface
 
-- `auto`: native harmonic/Tutte chart solve where valid, per-face fallback where needed.
-- `classic` / `planar`: native classical harmonic chart solve with per-face fallback on invalid chart topology or solve failure.
-- `neural-native`: native Rust SIREN warm-start fitting against the validated harmonic chart target, accepted only if the generated loop UVs pass local validity checks.
-- `per-face`: deterministic full-coverage fallback, useful for validity debugging and pathological fragments.
-- `paper-neural`: calls an external executable with `--input` and `--output`; the adapter in `../NeuralUVReparameterization/scripts/paper_neural_solver_adapter.py` runs the SIREN/Tutte paper method and writes an OBJ with UVs. Repeated `--external-arg VALUE` entries are forwarded before `--input/--output`.
-
-GLTF/GLB ingest supports triangle primitives with scene/node transforms, positions, first UV set, normals, and material names.
+   Add stable Rust library examples, a C ABI for DCC/tool integrations, and
+   optional Python bindings for research workflows. Every boundary should pass
+   through the same validation and report schema.
 
 ## Relationship To The Paper Repo
 
-The research repo answers: does neural reparameterization provide a useful validity prior?
+`NeuralUVReparameterization` answers the research question: does neural
+reparameterization provide a useful validity prior for UV charts?
 
-This repo should answer: can we ship a fast, robust, production-quality atlas package?
+`NeuralUVAtlas` answers the production question: can we build a deterministic,
+native, batchable atlas pipeline with strict validation and fallback behavior?
+
+The external `paper-neural` adapter lets this repo call the paper method as a
+reference backend. The native `neural-native` backend is a production-oriented
+Rust path that keeps dependencies light while the full paper-method parity port
+is developed.
+
+## Design Principles
+
+- Prefer native Rust for long-lived pipeline state, validation, reports, and
+  deterministic geometry bookkeeping.
+- Keep optional C++ kernels behind narrow interfaces if they clearly outperform
+  native code for repair, cutting, or packing.
+- Treat every solver output as untrusted until loop-level UV validation and
+  geometry-aware distortion metrics pass.
+- Preserve full coverage through explicit fallback instead of silently dropping
+  faces.
+- Keep machine-readable reports stable enough for CI and batch asset pipelines.
