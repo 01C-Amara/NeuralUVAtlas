@@ -9,7 +9,7 @@ fn main() {
         Some("validate-demo") => validate_demo(),
         Some("plan-demo") => plan_demo(),
         Some("validate") => validate_path(args.get(2)),
-        Some("plan") => plan_path(args.get(2)),
+        Some("plan") => plan_path(&args[2..]),
         Some(other) => {
             eprintln!("unknown command: {other}");
             print_help();
@@ -26,7 +26,8 @@ fn print_help() {
     println!("  validate-demo  Run topology validation on a built-in square mesh");
     println!("  plan-demo      Run the production planning skeleton on a built-in mesh");
     println!("  validate OBJ   Validate an OBJ mesh");
-    println!("  plan OBJ       Plan chart/fallback coverage for an OBJ mesh");
+    println!("  plan OBJ [--min-chart-faces N] [--padding F] [--no-fallback]");
+    println!("                 Plan chart/fallback coverage for an OBJ mesh");
 }
 
 fn validate_demo() {
@@ -78,16 +79,20 @@ fn validate_path(path: Option<&String>) {
     }
 }
 
-fn plan_path(path: Option<&String>) {
-    let Some(path) = path else {
+fn plan_path(args: &[String]) {
+    let Some(path) = args.first() else {
         eprintln!("plan requires an OBJ path");
         std::process::exit(2);
     };
+    let config = parse_plan_config(&args[1..]).unwrap_or_else(|err| {
+        eprintln!("{err}");
+        std::process::exit(2);
+    });
     let obj = load_obj(path).unwrap_or_else(|err| {
         eprintln!("{err}");
         std::process::exit(1);
     });
-    let pipeline = ProductionPipeline::new(ProductionConfig::default());
+    let pipeline = ProductionPipeline::new(config);
     let (charts, coverage, report) = pipeline.plan_mesh(&obj.mesh);
     let neural_charts = charts
         .iter()
@@ -113,6 +118,39 @@ fn plan_path(path: Option<&String>) {
     println!("coverage_ratio: {:.6}", coverage.coverage_ratio());
     println!("atlas_occupancy: {:.6}", report.atlas_occupancy);
     println!("status: {:?}", report.status);
+}
+
+fn parse_plan_config(args: &[String]) -> Result<ProductionConfig, String> {
+    let mut config = ProductionConfig::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--min-chart-faces" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--min-chart-faces requires a value".to_string())?;
+                config.min_chart_faces = value
+                    .parse::<usize>()
+                    .map_err(|err| format!("invalid --min-chart-faces value: {err}"))?;
+                i += 2;
+            }
+            "--padding" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--padding requires a value".to_string())?;
+                config.padding = value
+                    .parse::<f64>()
+                    .map_err(|err| format!("invalid --padding value: {err}"))?;
+                i += 2;
+            }
+            "--no-fallback" => {
+                config.allow_fallback = false;
+                i += 1;
+            }
+            other => return Err(format!("unknown plan option: {other}")),
+        }
+    }
+    Ok(config)
 }
 
 fn demo_mesh() -> Mesh {

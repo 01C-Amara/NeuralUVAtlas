@@ -50,7 +50,7 @@ Reproduce the paper's 25-asset Amara pilot with a native packer and the same val
 - `neuraluv-core::chart`: chart records and quality summaries.
 - `neuraluv-core::pack`: deterministic padded shelf packer placeholder.
 - `neuraluv-core::pipeline`: first component-aware production-planning skeleton with fallback accounting.
-- `neuraluv-cli`: dependency-free demo and OBJ-backed commands for validation and planning.
+- `neuraluv-cli`: dependency-free demo and OBJ-backed commands for validation and configurable planning.
 
 ## Next Native Milestones
 
