@@ -29,8 +29,9 @@ Implemented today:
 - Deterministic native repair for exact duplicate vertices, invalid faces,
   duplicate-index faces, degenerate faces, duplicate faces, and unreferenced
   vertices.
-- Conservative closed-component chart cutting: components with no boundary are
-  routed to per-face fallback until full seam optimization is available.
+- Native closed-component seam proposal: no-boundary components are opened by
+  selecting a low-area seam face, solving the remaining disk-like chart, and
+  covering the seam face through explicit fallback.
 - Deterministic max-rects packing with padding, 90-degree rotation, occupancy,
   overlap checks, out-of-bounds checks, polygon-outline-derived island bounds,
   texel-density scaling primitives, and UDIM tile planning.
@@ -38,9 +39,10 @@ Implemented today:
 - Embedded-buffer `.gltf` and binary `.glb` export with loop-expanded vertices
   and UVs.
 - Native solver modes: `auto`, `classic`, `neural-native`, and `per-face`.
-- Native `neural-native` includes low-frequency Laplacian chart features and a
-  finite stable-Symmetric-Dirichlet quality gate before accepting the SIREN fit
-  over the harmonic target.
+- Native `neural-native` includes low-frequency Laplacian chart features, a
+  small-chart stable-Symmetric-Dirichlet refinement pass, and a finite
+  stable-Dirichlet quality gate before accepting the SIREN fit over the
+  harmonic target.
 - External paper solver mode: `paper-neural`, using the adapter in the research
   repo.
 - Strict CI-friendly exits for validation and unwrap commands.
@@ -52,19 +54,21 @@ Implemented today:
 
 Not production-complete yet:
 
-- True optimal seam placement for closed/high-genus meshes is still the big
-  remaining production piece. The current closed-component behavior is
-  conservative fallback, not optimal seam selection.
+- Closed/high-genus seam placement is implemented as a deterministic native
+  seam proposal, not a global optimum search over all possible seam networks.
+  Production can now unwrap simple closed components without blanket fallback;
+  richer visibility/distortion-aware seam optimization remains future work.
 - No robust mesh repair/remeshing for arbitrary generated fragments beyond
   conservative validation and fallback.
 - No exact polygon collision packing, mip dilation, or material-group scale
   constraints yet. UDIM planning and texel-density scaling exist in the native
   core, and `plan`/`unwrap` can request UDIM tile grids.
 - `neural-native` is a native SIREN warm-start fitter against the validated
-  harmonic target with low-frequency Laplacian features and a stable-Dirichlet
-  acceptance gate. Native paper parity is closer, but not full: the native path
-  now has Laplacian features and stable Dirichlet gating, not full
-  LBO/mass-matrix Dirichlet-gradient optimization.
+  harmonic target with low-frequency Laplacian features, stable-Dirichlet
+  coordinate refinement, and a stable-Dirichlet acceptance gate. Native paper
+  parity is closer, but not full: the native path still uses a compact native
+  approximation rather than the full LBO/mass-matrix neural Dirichlet-gradient
+  optimizer from the research repo.
 - Output writing is OBJ/MTL, embedded-buffer `.gltf`, and binary `.glb`.
 - PLY/STL ingest is not implemented yet.
 - The Amara/Thingi regression assets are not bundled in this repo.
@@ -151,7 +155,7 @@ cargo run -q -p neuraluv-cli -- plan fixtures/simple_quad.obj \
   --atlas-width 1 --atlas-height 1 --padding 0.004 --json
 
 cargo run -q -p neuraluv-cli -- plan fixtures/closed_tetrahedron.obj \
-  --atlas-width 0.011 --atlas-height 0.011 \
+  --atlas-width 0.018 --atlas-height 0.018 \
   --padding 0 --udim-tiles-u 2 --udim-tiles-v 2 --json
 
 cargo run -q -p neuraluv-cli -- repair fixtures/non_manifold_fragment.obj \
@@ -271,12 +275,13 @@ the basic unwrap/write/validate loop.
 
 2. Automatic seam cutting
 
-   Add a native chart proposal system for closed or high-genus meshes. The
-   current planner now detects no-boundary components and conservatively routes
-   them to per-face fallback. Production still needs real disk-chart extraction,
-   seam scoring, recutting around bad determinant regions, and retry/split logic
-   for low-quality charts. True optimal seam placement for closed/high-genus
-   meshes remains the largest unfinished production layer.
+   A first native seam proposal exists for closed components: the planner
+   selects a low-area seam face, solves the remaining opened component as a
+   disk-like chart, and keeps the seam face as explicit fallback coverage. This
+   replaces blanket fallback on simple closed meshes. Remaining work: richer
+   seam networks for high-genus meshes, visibility-aware seam scoring, recutting
+   around bad determinant regions, and retry/split logic for low-quality
+   charts.
 
 3. Full native paper-method parity
 
@@ -287,16 +292,17 @@ the basic unwrap/write/validate loop.
      large charts,
    - bandwidth-controlled SIREN with the paper architecture,
    - Adam or equivalent optimizer,
-   - stable symmetric Dirichlet loss gradients with smooth determinant
-     extension,
+   - neural-weight stable symmetric Dirichlet loss gradients with smooth
+     determinant extension,
    - injectivity schedule and flip rejection/backtracking,
    - parity tests against the Python adapter on compact charts.
 
    Native paper parity is closer, but not full: `neural-native` now has
-   small-chart Laplacian features and a stable Symmetric Dirichlet scoring gate
-   for accepting/rejecting the SIREN fit, not full LBO/mass-matrix
-   Dirichlet-gradient optimization. The missing piece is optimizing that loss
-   directly with the full LBO-conditioned paper architecture.
+   small-chart Laplacian features, stable Symmetric Dirichlet coordinate
+   refinement, and a stable scoring gate for accepting/rejecting the SIREN fit.
+   The missing piece is optimizing that loss directly through the full
+   LBO-conditioned paper architecture and matching the Python adapter on compact
+   charts.
 
 4. Production packing
 

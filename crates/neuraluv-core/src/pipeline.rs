@@ -1,6 +1,6 @@
 use crate::{
     chart::{Chart, ChartKind},
-    mesh::Mesh,
+    mesh::{Face, Mesh},
     pack::{Island, MaxRectsPacker, PackingOptions, UdimOptions},
     report::{PipelineReport, StageReport, StageStatus},
     topology::{connected_face_components, TopologyValidator},
@@ -17,6 +17,7 @@ pub struct ProductionConfig {
     pub allow_fallback: bool,
     pub udim_tiles_u: usize,
     pub udim_tiles_v: usize,
+    pub enable_closed_seam_cutting: bool,
 }
 
 impl Default for ProductionConfig {
@@ -31,6 +32,7 @@ impl Default for ProductionConfig {
             allow_fallback: true,
             udim_tiles_u: 1,
             udim_tiles_v: 1,
+            enable_closed_seam_cutting: true,
         }
     }
 }
@@ -127,9 +129,38 @@ impl ProductionPipeline {
         let charts = if topology.is_usable_for_charting() {
             let mut charts = Vec::new();
             let mut closed_components = 0;
+            let mut seam_cut_faces = 0;
             for faces in components {
                 if component_boundary_edges(mesh, &faces) == 0 && self.config.allow_fallback {
                     closed_components += 1;
+                    if self.config.enable_closed_seam_cutting && faces.len() > 1 {
+                        let seam_face = choose_closed_component_seam_face(mesh, &faces);
+                        let chart_faces = faces
+                            .iter()
+                            .copied()
+                            .filter(|&face_index| Some(face_index) != seam_face)
+                            .collect::<Vec<_>>();
+                        if !chart_faces.is_empty()
+                            && component_boundary_edges(mesh, &chart_faces) > 0
+                        {
+                            let kind = if chart_faces.len() >= self.config.min_chart_faces {
+                                ChartKind::NeuralCandidate
+                            } else {
+                                ChartKind::ClassicalCandidate
+                            };
+                            charts.push(Chart::new(charts.len(), kind, chart_faces));
+                            if let Some(face_index) = seam_face {
+                                seam_cut_faces += 1;
+                                charts.push(Chart::new(
+                                    charts.len(),
+                                    ChartKind::PerFaceFallback,
+                                    vec![face_index],
+                                ));
+                            }
+                            continue;
+                        }
+                    }
+
                     for face_index in faces {
                         charts.push(Chart::new(
                             charts.len(),
@@ -150,12 +181,19 @@ impl ProductionPipeline {
                 charts.push(Chart::new(charts.len(), kind, faces));
             }
             if closed_components > 0 {
-                report = report.with_stage(
-                    StageReport::new("chart_cutting", StageStatus::Warning).with_note(format!(
-                        "closed_components={}, routed_to_per_face_fallback=true",
-                        closed_components
-                    )),
-                );
+                let status = if seam_cut_faces > 0 {
+                    StageStatus::Ok
+                } else {
+                    StageStatus::Warning
+                };
+                report = report.with_stage(StageReport::new("chart_cutting", status).with_note(
+                    format!(
+                        "closed_components={}, seam_cut_faces={}, full_component_fallback={}",
+                        closed_components,
+                        seam_cut_faces,
+                        seam_cut_faces == 0
+                    ),
+                ));
             } else {
                 report = report.with_stage(
                     StageReport::new("chart_cutting", StageStatus::Ok)
@@ -179,7 +217,12 @@ impl ProductionPipeline {
 
         let neural_faces = charts
             .iter()
-            .filter(|chart| matches!(chart.kind, ChartKind::NeuralCandidate))
+            .filter(|chart| {
+                matches!(
+                    chart.kind,
+                    ChartKind::NeuralCandidate | ChartKind::ClassicalCandidate
+                )
+            })
             .map(Chart::face_count)
             .sum();
         let fallback_faces = charts
@@ -295,4 +338,25 @@ fn component_boundary_edges(mesh: &Mesh, faces: &[usize]) -> usize {
         }
     }
     edge_counts.values().filter(|&&count| count == 1).count()
+}
+
+fn choose_closed_component_seam_face(mesh: &Mesh, faces: &[usize]) -> Option<usize> {
+    faces
+        .iter()
+        .copied()
+        .filter_map(|face_index| {
+            let face = *mesh.faces.get(face_index)?;
+            let area2 = face_area2(mesh, face)?;
+            area2.is_finite().then_some((face_index, area2))
+        })
+        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(face_index, _)| face_index)
+}
+
+fn face_area2(mesh: &Mesh, face: Face) -> Option<f64> {
+    let [a, b, c] = face.0;
+    let pa = *mesh.vertices.get(a)?;
+    let pb = *mesh.vertices.get(b)?;
+    let pc = *mesh.vertices.get(c)?;
+    Some(pb.sub(pa).cross(pc.sub(pa)).norm_squared().sqrt())
 }

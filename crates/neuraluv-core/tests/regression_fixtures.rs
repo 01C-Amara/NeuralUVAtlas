@@ -46,7 +46,7 @@ fn flipped_loop_uvs_are_reported_explicitly() {
 }
 
 #[test]
-fn closed_manifold_fixture_routes_to_per_face_fallback() {
+fn closed_manifold_fixture_gets_native_seam_cut() {
     let asset = load_obj("../../fixtures/closed_tetrahedron.obj").unwrap();
     let topology = TopologyValidator::default().validate(&asset.mesh);
     assert_eq!(topology.boundary_edges, 0);
@@ -59,17 +59,16 @@ fn closed_manifold_fixture_routes_to_per_face_fallback() {
     });
     let (charts, coverage, report) = pipeline.plan_mesh(&asset.mesh);
 
-    assert_eq!(charts.len(), asset.mesh.faces.len());
-    assert_eq!(coverage.fallback_faces, asset.mesh.faces.len());
+    assert_eq!(charts.len(), 2);
+    assert_eq!(coverage.neural_faces, 3);
+    assert_eq!(coverage.fallback_faces, 1);
     assert_eq!(coverage.coverage_ratio(), 1.0);
-    assert!(report
-        .stages
-        .iter()
-        .any(|stage| stage.name == "chart_cutting"
-            && stage
-                .notes
-                .iter()
-                .any(|note| note.contains("closed_components=1"))));
+    assert!(report.stages.iter().any(|stage| {
+        stage.name == "chart_cutting"
+            && stage.notes.iter().any(|note| {
+                note.contains("closed_components=1") && note.contains("seam_cut_faces=1")
+            })
+    }));
 }
 
 #[test]
@@ -102,8 +101,8 @@ fn udim_planning_flattens_tiles_into_output_atlas_space() {
     let asset = load_obj("../../fixtures/closed_tetrahedron.obj").unwrap();
     let pipeline = ProductionPipeline::new(ProductionConfig {
         min_chart_faces: 2,
-        atlas_width: 0.011,
-        atlas_height: 0.011,
+        atlas_width: 0.018,
+        atlas_height: 0.018,
         padding: 0.0,
         udim_tiles_u: 2,
         udim_tiles_v: 2,
@@ -112,8 +111,10 @@ fn udim_planning_flattens_tiles_into_output_atlas_space() {
     });
     let plan = pipeline.plan_mesh_with_pack(&asset.mesh);
 
-    assert_eq!(plan.pack.atlas_width, 0.022);
-    assert_eq!(plan.pack.atlas_height, 0.022);
+    assert_eq!(plan.pack.atlas_width, 0.036);
+    assert_eq!(plan.pack.atlas_height, 0.036);
+    assert_eq!(plan.coverage.neural_faces, 3);
+    assert_eq!(plan.coverage.fallback_faces, 1);
     assert!(plan.pack.validate().is_valid());
     assert!(plan
         .report
@@ -124,5 +125,5 @@ fn udim_planning_flattens_tiles_into_output_atlas_space() {
         .pack
         .islands
         .iter()
-        .any(|island| island.offset.x >= 0.011 || island.offset.y >= 0.011));
+        .any(|island| island.offset.x >= 0.018 || island.offset.y >= 0.018));
 }

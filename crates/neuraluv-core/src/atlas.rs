@@ -165,13 +165,15 @@ fn assign_neural_native_chart(
     };
     let target_energy = chart_stable_dirichlet_energy(output, chart, &target_uvs);
     if let Some(neural_uvs) = fit_siren_chart_uvs(output, &target_uvs) {
-        let neural_energy = chart_stable_dirichlet_energy(output, chart, &neural_uvs);
+        let refined_uvs = refine_stable_dirichlet_chart(output, chart, &neural_uvs, &target_uvs)
+            .unwrap_or(neural_uvs);
+        let neural_energy = chart_stable_dirichlet_energy(output, chart, &refined_uvs);
         let quality_ok = match (target_energy, neural_energy) {
             (Some(target), Some(neural)) => neural <= target * 1.05,
             _ => true,
         };
-        if quality_ok && chart_uvs_are_valid(output, chart, &neural_uvs) {
-            return write_shared_chart_uvs(output, chart, &neural_uvs);
+        if quality_ok && chart_uvs_are_valid(output, chart, &refined_uvs) {
+            return write_shared_chart_uvs(output, chart, &refined_uvs);
         }
     }
     write_shared_chart_uvs(output, chart, &target_uvs)
@@ -376,6 +378,117 @@ fn stable_inverse_det_sq(det: f64, epsilon: f64) -> f64 {
     let delta = det - epsilon;
     1.0 / (epsilon * epsilon) - 2.0 * delta / epsilon.powi(3)
         + 3.0 * delta * delta / epsilon.powi(4)
+}
+
+fn refine_stable_dirichlet_chart(
+    output: &MeshAsset,
+    chart: &Chart,
+    initial_uvs: &HashMap<usize, Vec2>,
+    reference_uvs: &HashMap<usize, Vec2>,
+) -> Option<HashMap<usize, Vec2>> {
+    if initial_uvs.len() < 3 || initial_uvs.len() > 64 {
+        return None;
+    }
+    let mut vertices = initial_uvs.keys().copied().collect::<Vec<_>>();
+    vertices.sort_unstable();
+    let mut current = initial_uvs.clone();
+    if !chart_uvs_are_valid(output, chart, &current) {
+        return None;
+    }
+    let mut current_energy =
+        stable_dirichlet_refinement_objective(output, chart, &current, reference_uvs)?;
+
+    for _ in 0..24 {
+        let gradient =
+            finite_difference_uv_gradient(output, chart, &vertices, &current, reference_uvs)?;
+        let max_grad = gradient
+            .iter()
+            .flat_map(|(_, grad)| [grad.x.abs(), grad.y.abs()])
+            .fold(0.0_f64, f64::max);
+        if max_grad <= 1.0e-10 || !max_grad.is_finite() {
+            break;
+        }
+
+        let mut accepted = false;
+        let mut step = 0.015_f64;
+        for _ in 0..10 {
+            let mut candidate = current.clone();
+            for &(vertex, grad) in &gradient {
+                let value = candidate.get_mut(&vertex)?;
+                value.x -= step * grad.x / max_grad;
+                value.y -= step * grad.y / max_grad;
+            }
+            if chart_uvs_are_valid(output, chart, &candidate) {
+                if let Some(candidate_energy) =
+                    stable_dirichlet_refinement_objective(output, chart, &candidate, reference_uvs)
+                {
+                    if candidate_energy < current_energy {
+                        current = candidate;
+                        current_energy = candidate_energy;
+                        accepted = true;
+                        break;
+                    }
+                }
+            }
+            step *= 0.5;
+        }
+        if !accepted {
+            break;
+        }
+    }
+
+    Some(current)
+}
+
+fn finite_difference_uv_gradient(
+    output: &MeshAsset,
+    chart: &Chart,
+    vertices: &[usize],
+    current: &HashMap<usize, Vec2>,
+    reference: &HashMap<usize, Vec2>,
+) -> Option<Vec<(usize, Vec2)>> {
+    let epsilon = 1.0e-5;
+    let mut gradient = Vec::with_capacity(vertices.len());
+    for &vertex in vertices {
+        let mut plus_x = current.clone();
+        plus_x.get_mut(&vertex)?.x += epsilon;
+        let mut minus_x = current.clone();
+        minus_x.get_mut(&vertex)?.x -= epsilon;
+        let grad_x = (stable_dirichlet_refinement_objective(output, chart, &plus_x, reference)?
+            - stable_dirichlet_refinement_objective(output, chart, &minus_x, reference)?)
+            / (2.0 * epsilon);
+
+        let mut plus_y = current.clone();
+        plus_y.get_mut(&vertex)?.y += epsilon;
+        let mut minus_y = current.clone();
+        minus_y.get_mut(&vertex)?.y -= epsilon;
+        let grad_y = (stable_dirichlet_refinement_objective(output, chart, &plus_y, reference)?
+            - stable_dirichlet_refinement_objective(output, chart, &minus_y, reference)?)
+            / (2.0 * epsilon);
+
+        if !grad_x.is_finite() || !grad_y.is_finite() {
+            return None;
+        }
+        gradient.push((vertex, Vec2::new(grad_x, grad_y)));
+    }
+    Some(gradient)
+}
+
+fn stable_dirichlet_refinement_objective(
+    output: &MeshAsset,
+    chart: &Chart,
+    chart_uvs: &HashMap<usize, Vec2>,
+    reference_uvs: &HashMap<usize, Vec2>,
+) -> Option<f64> {
+    let energy = chart_stable_dirichlet_energy(output, chart, chart_uvs)?;
+    let mut anchor = 0.0_f64;
+    let mut count = 0_usize;
+    for (&vertex, &uv) in chart_uvs {
+        let reference = *reference_uvs.get(&vertex)?;
+        anchor += (uv.x - reference.x).powi(2) + (uv.y - reference.y).powi(2);
+        count += 1;
+    }
+    Some(energy + 1.0e-2 * anchor / count.max(1) as f64)
 }
 
 fn normalize_chart_uvs(
@@ -1348,5 +1461,38 @@ mod tests {
             .expect("stable energy remains defined");
         assert!(energy.is_finite());
         assert!(energy > 1.0e8);
+    }
+
+    #[test]
+    fn stable_dirichlet_refinement_reduces_chart_energy() {
+        let input = MeshAsset::new(Mesh::new(
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+            ],
+            vec![Face([0, 1, 2]), Face([1, 3, 2])],
+        ));
+        let chart = Chart::new(0, ChartKind::NeuralCandidate, vec![0, 1]);
+        let reference = HashMap::from([
+            (0, Vec2::new(0.0, 0.0)),
+            (1, Vec2::new(1.0, 0.0)),
+            (2, Vec2::new(0.0, 1.0)),
+            (3, Vec2::new(1.0, 1.0)),
+        ]);
+        let initial = HashMap::from([
+            (0, Vec2::new(0.0, 0.0)),
+            (1, Vec2::new(1.0, 0.0)),
+            (2, Vec2::new(0.0, 1.0)),
+            (3, Vec2::new(1.0, 0.65)),
+        ]);
+
+        let before = chart_stable_dirichlet_energy(&input, &chart, &initial).unwrap();
+        let refined = refine_stable_dirichlet_chart(&input, &chart, &initial, &reference).unwrap();
+        let after = chart_stable_dirichlet_energy(&input, &chart, &refined).unwrap();
+
+        assert!(chart_uvs_are_valid(&input, &chart, &refined));
+        assert!(after < before);
     }
 }
