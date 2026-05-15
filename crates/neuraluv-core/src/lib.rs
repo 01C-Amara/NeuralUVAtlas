@@ -12,7 +12,9 @@ pub mod uv;
 pub use chart::{Chart, ChartKind, ChartQuality};
 pub use io::obj::{load_obj, parse_obj, write_obj, ObjMesh};
 pub use mesh::{Face, Mesh, Vec2, Vec3};
-pub use pack::{AtlasPack, Island, PackedIsland, PackingOptions, ShelfPacker};
+pub use pack::{
+    AtlasPack, Island, PackValidationReport, PackedIsland, PackingOptions, ShelfPacker,
+};
 pub use pipeline::{CoverageSummary, ProductionConfig, ProductionPipeline};
 pub use report::{escape_json, finite_json_number, PipelineReport, StageReport, StageStatus};
 pub use topology::{connected_face_components, TopologyReport, TopologyValidator};

@@ -168,9 +168,27 @@ impl ProductionPipeline {
 
         report.coverage_ratio = coverage.coverage_ratio();
         report.atlas_occupancy = pack.occupancy;
+        let pack_validation = pack.validate();
+        report = report.with_stage(
+            StageReport::new(
+                "pack",
+                if pack_validation.is_valid() {
+                    StageStatus::Ok
+                } else {
+                    StageStatus::Warning
+                },
+            )
+            .with_note(format!(
+                "packed_islands={}, failed_islands={}, overlapping_pairs={}, out_of_bounds_islands={}",
+                pack_validation.packed_islands,
+                pack_validation.failed_islands,
+                pack_validation.overlapping_pairs,
+                pack_validation.out_of_bounds_islands
+            )),
+        );
         report = report.with_stage(StageReport::new(
-            "pack",
-            if pack.failed_islands.is_empty() {
+            "pack_validation",
+            if pack_validation.is_valid() {
                 StageStatus::Ok
             } else {
                 StageStatus::Warning
