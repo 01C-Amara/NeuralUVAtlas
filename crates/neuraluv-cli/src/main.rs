@@ -13,6 +13,7 @@ fn main() {
         Some("validate") => validate_path(&args[2..]),
         Some("plan") => plan_path(&args[2..]),
         Some("export-obj") => export_obj_path(&args[2..]),
+        Some("unwrap") => unwrap_path(&args[2..]),
         Some(other) => {
             eprintln!("unknown command: {other}");
             print_help();
@@ -35,6 +36,8 @@ fn print_help() {
     println!("                 Plan chart/fallback coverage for an OBJ, GLTF, or GLB mesh");
     println!("  export-obj MESH OUT.obj");
     println!("                 Export canonical OBJ with loop UVs, normals, and materials");
+    println!("  unwrap MESH --out OUT.obj [--json] [--report PATH]");
+    println!("                 Run native planning/packing validation and write OBJ/MTL output");
 }
 
 fn validate_demo() {
@@ -179,26 +182,78 @@ fn export_obj_path(args: &[String]) {
         eprintln!("{err}");
         std::process::exit(1);
     });
+    write_obj_bundle(&asset, output_path);
+    println!("wrote: {output_path}");
+    println!(
+        "wrote: {}",
+        Path::new(output_path).with_extension("mtl").display()
+    );
+}
+
+fn unwrap_path(args: &[String]) {
+    let Some(input_path) = args.first() else {
+        eprintln!("unwrap requires an input OBJ, GLTF, or GLB path");
+        std::process::exit(2);
+    };
+    let (config, output_obj, output) = parse_unwrap_args(&args[1..]).unwrap_or_else(|err| {
+        eprintln!("{err}");
+        std::process::exit(2);
+    });
+
+    let asset = load_mesh_asset(input_path).unwrap_or_else(|err| {
+        eprintln!("{err}");
+        std::process::exit(1);
+    });
+    let pipeline = ProductionPipeline::new(config);
+    let (charts, coverage, report) = pipeline.plan_mesh(&asset.mesh);
+
+    write_obj_bundle(&asset, &output_obj);
+
+    let neural_charts = charts
+        .iter()
+        .filter(|chart| matches!(chart.kind, neuraluv_core::ChartKind::NeuralCandidate))
+        .count();
+    let fallback_charts = charts
+        .iter()
+        .filter(|chart| {
+            matches!(
+                chart.kind,
+                neuraluv_core::ChartKind::PcaFallback | neuraluv_core::ChartKind::PerFaceFallback
+            )
+        })
+        .count();
+    let json = unwrap_json(
+        input_path,
+        &output_obj,
+        charts.len(),
+        neural_charts,
+        fallback_charts,
+        coverage.to_json(),
+        report.to_json(),
+    );
+    emit_output(&json, &output);
+    if !output.json {
+        println!("wrote: {output_obj}");
+        println!("status: {:?}", report.status);
+        println!("coverage_ratio: {:.6}", coverage.coverage_ratio());
+    }
+}
+
+fn write_obj_bundle(asset: &neuraluv_core::MeshAsset, output_path: &str) {
     let mtl_path = Path::new(output_path).with_extension("mtl");
     let mtl_name = mtl_path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("materials.mtl");
 
-    fs::write(
-        output_path,
-        write_obj_asset_with_mtl(&asset, Some(mtl_name)),
-    )
-    .unwrap_or_else(|err| {
+    fs::write(output_path, write_obj_asset_with_mtl(asset, Some(mtl_name))).unwrap_or_else(|err| {
         eprintln!("failed to write {output_path}: {err}");
         std::process::exit(1);
     });
-    fs::write(&mtl_path, write_mtl_asset(&asset)).unwrap_or_else(|err| {
+    fs::write(&mtl_path, write_mtl_asset(asset)).unwrap_or_else(|err| {
         eprintln!("failed to write {}: {err}", mtl_path.display());
         std::process::exit(1);
     });
-    println!("wrote: {output_path}");
-    println!("wrote: {}", mtl_path.display());
 }
 
 fn parse_plan_args(args: &[String]) -> Result<(ProductionConfig, OutputOptions), String> {
@@ -267,6 +322,85 @@ fn parse_plan_args(args: &[String]) -> Result<(ProductionConfig, OutputOptions),
         }
     }
     Ok((config, output))
+}
+
+fn parse_unwrap_args(args: &[String]) -> Result<(ProductionConfig, String, OutputOptions), String> {
+    let mut config = ProductionConfig::default();
+    let mut output_obj = None;
+    let mut output = OutputOptions::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" => {
+                output_obj = Some(
+                    args.get(i + 1)
+                        .ok_or_else(|| "--out requires a path".to_string())?
+                        .clone(),
+                );
+                i += 2;
+            }
+            "--min-chart-faces" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--min-chart-faces requires a value".to_string())?;
+                config.min_chart_faces = value
+                    .parse::<usize>()
+                    .map_err(|err| format!("invalid --min-chart-faces value: {err}"))?;
+                i += 2;
+            }
+            "--padding" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--padding requires a value".to_string())?;
+                config.padding = value
+                    .parse::<f64>()
+                    .map_err(|err| format!("invalid --padding value: {err}"))?;
+                i += 2;
+            }
+            "--atlas-width" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--atlas-width requires a value".to_string())?;
+                config.atlas_width = value
+                    .parse::<f64>()
+                    .map_err(|err| format!("invalid --atlas-width value: {err}"))?;
+                i += 2;
+            }
+            "--atlas-height" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--atlas-height requires a value".to_string())?;
+                config.atlas_height = value
+                    .parse::<f64>()
+                    .map_err(|err| format!("invalid --atlas-height value: {err}"))?;
+                i += 2;
+            }
+            "--no-rotate" => {
+                config.allow_rotate_90 = false;
+                i += 1;
+            }
+            "--no-fallback" => {
+                config.allow_fallback = false;
+                i += 1;
+            }
+            "--json" => {
+                output.json = true;
+                i += 1;
+            }
+            "--report" => {
+                output.report_path = Some(
+                    args.get(i + 1)
+                        .ok_or_else(|| "--report requires a path".to_string())?
+                        .clone(),
+                );
+                i += 2;
+            }
+            other => return Err(format!("unknown unwrap option: {other}")),
+        }
+    }
+
+    let output_obj = output_obj.ok_or_else(|| "unwrap requires --out OUT.obj".to_string())?;
+    Ok((config, output_obj, output))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -360,6 +494,37 @@ fn plan_json(
             "}}"
         ),
         escape_json(path),
+        charts,
+        neural_charts,
+        fallback_charts,
+        coverage_json,
+        pipeline_json
+    )
+}
+
+fn unwrap_json(
+    input_path: &str,
+    output_path: &str,
+    charts: usize,
+    neural_charts: usize,
+    fallback_charts: usize,
+    coverage_json: String,
+    pipeline_json: String,
+) -> String {
+    format!(
+        concat!(
+            "{{",
+            "\"input_path\":\"{}\",",
+            "\"output_path\":\"{}\",",
+            "\"charts\":{},",
+            "\"neural_charts\":{},",
+            "\"fallback_charts\":{},",
+            "\"coverage\":{},",
+            "\"pipeline\":{}",
+            "}}"
+        ),
+        escape_json(input_path),
+        escape_json(output_path),
         charts,
         neural_charts,
         fallback_charts,
