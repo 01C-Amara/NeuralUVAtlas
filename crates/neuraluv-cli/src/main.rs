@@ -37,7 +37,9 @@ fn print_help() {
     println!("                 Plan chart/fallback coverage for an OBJ, GLTF, or GLB mesh");
     println!("  export-obj MESH OUT.obj");
     println!("                 Export canonical OBJ with loop UVs, normals, and materials");
-    println!("  unwrap MESH --out OUT.obj [--solver auto|classic|per-face|paper-neural]");
+    println!(
+        "  unwrap MESH --out OUT.obj [--solver auto|classic|neural-native|per-face|paper-neural]"
+    );
     println!("           [--paper-runner PATH] [--external-arg VALUE] [--json] [--report PATH] [--strict]");
     println!(
         "                 Run planning/packing, write OBJ/MTL output, and validate generated UVs"
@@ -598,10 +600,11 @@ fn parse_native_solver(value: &str) -> Result<AtlasSolverBackend, String> {
     match value {
         "auto" => Ok(AtlasSolverBackend::Auto),
         "classic" | "classic-planar" | "planar" => Ok(AtlasSolverBackend::ClassicPlanar),
+        "neural-native" | "native-neural" => Ok(AtlasSolverBackend::NeuralNative),
         "per-face" | "fallback" => Ok(AtlasSolverBackend::PerFace),
         "paper-neural" | "neural" | "external" => Ok(AtlasSolverBackend::Auto),
         other => Err(format!(
-            "unknown solver '{other}' (expected auto, classic, per-face, or paper-neural)"
+            "unknown solver '{other}' (expected auto, classic, neural-native, per-face, or paper-neural)"
         )),
     }
 }

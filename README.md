@@ -78,6 +78,7 @@ neuraluv validate mesh.obj
 neuraluv validate mesh.glb --json
 neuraluv unwrap mesh.glb --out atlas.obj --json --report report.json
 neuraluv unwrap mesh.obj --out atlas.obj --solver classic --strict
+neuraluv unwrap mesh.obj --out atlas.obj --solver neural-native --strict
 neuraluv unwrap mesh.obj --out atlas.obj --solver per-face --strict
 neuraluv unwrap chart.obj --out neural.obj --solver paper-neural \
   --paper-runner ../NeuralUVReparameterization/scripts/paper_neural_solver_adapter.py \
@@ -97,6 +98,7 @@ Solver modes:
 
 - `auto`: native harmonic/Tutte chart solve where valid, per-face fallback where needed.
 - `classic` / `planar`: native classical harmonic chart solve with per-face fallback on invalid chart topology or solve failure.
+- `neural-native`: native Rust SIREN warm-start fitting against the validated harmonic chart target, accepted only if the generated loop UVs pass local validity checks.
 - `per-face`: deterministic full-coverage fallback, useful for validity debugging and pathological fragments.
 - `paper-neural`: calls an external executable with `--input` and `--output`; the adapter in `../NeuralUVReparameterization/scripts/paper_neural_solver_adapter.py` runs the SIREN/Tutte paper method and writes an OBJ with UVs. Repeated `--external-arg VALUE` entries are forwarded before `--input/--output`.
 

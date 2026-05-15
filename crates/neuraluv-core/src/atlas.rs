@@ -33,6 +33,7 @@ pub enum AtlasSolverBackend {
     #[default]
     Auto,
     ClassicPlanar,
+    NeuralNative,
     PerFace,
 }
 
@@ -41,6 +42,7 @@ impl AtlasSolverBackend {
         match self {
             Self::Auto => "auto",
             Self::ClassicPlanar => "classic-harmonic",
+            Self::NeuralNative => "neural-native",
             Self::PerFace => "per-face",
         }
     }
@@ -118,12 +120,18 @@ pub fn build_packed_atlas_with_options_and_report(
             continue;
         };
         let should_project = match options.solver {
-            AtlasSolverBackend::Auto | AtlasSolverBackend::ClassicPlanar => {
-                !matches!(chart.kind, ChartKind::PerFaceFallback)
-            }
+            AtlasSolverBackend::Auto
+            | AtlasSolverBackend::ClassicPlanar
+            | AtlasSolverBackend::NeuralNative => !matches!(chart.kind, ChartKind::PerFaceFallback),
             AtlasSolverBackend::PerFace => false,
         };
-        let projected = should_project && assign_harmonic_chart(&mut output, chart, island);
+        let projected = should_project
+            && match options.solver {
+                AtlasSolverBackend::NeuralNative => {
+                    assign_neural_native_chart(&mut output, chart, island)
+                }
+                _ => assign_harmonic_chart(&mut output, chart, island),
+            };
         if projected {
             report.projected_charts += 1;
             report.written_faces += chart.face_indices.len();
@@ -145,6 +153,22 @@ fn assign_harmonic_chart(output: &mut MeshAsset, chart: &Chart, island: &PackedI
         return write_shared_chart_uvs(output, chart, &chart_uvs);
     }
     assign_projected_chart(output, chart, island)
+}
+
+fn assign_neural_native_chart(
+    output: &mut MeshAsset,
+    chart: &Chart,
+    island: &PackedIsland,
+) -> bool {
+    let Some(target_uvs) = harmonic_chart_uvs(output, chart, island) else {
+        return assign_harmonic_chart(output, chart, island);
+    };
+    if let Some(neural_uvs) = fit_siren_chart_uvs(output, &target_uvs) {
+        if chart_uvs_are_valid(output, chart, &neural_uvs) {
+            return write_shared_chart_uvs(output, chart, &neural_uvs);
+        }
+    }
+    write_shared_chart_uvs(output, chart, &target_uvs)
 }
 
 fn harmonic_chart_uvs(
@@ -172,17 +196,22 @@ fn harmonic_chart_uvs(
     for _ in 0..512 {
         let mut max_delta = 0.0_f64;
         for &vertex in &graph.interior_vertices {
-            let neighbors = graph.neighbors.get(&vertex)?;
+            let neighbors = graph.weighted_neighbors.get(&vertex)?;
             if neighbors.is_empty() {
                 return None;
             }
             let mut next = Vec2::ZERO;
-            for &neighbor in neighbors {
+            let mut weight_sum = 0.0_f64;
+            for &(neighbor, weight) in neighbors {
                 let value = *uv.get(&neighbor)?;
-                next.x += value.x;
-                next.y += value.y;
+                next.x += weight * value.x;
+                next.y += weight * value.y;
+                weight_sum += weight;
             }
-            let scale = 1.0 / neighbors.len() as f64;
+            if weight_sum <= 1.0e-12 {
+                return None;
+            }
+            let scale = 1.0 / weight_sum;
             next.x *= scale;
             next.y *= scale;
             let previous = *uv.get(&vertex)?;
@@ -347,12 +376,230 @@ fn normalize_chart_uvs(
     Some(packed)
 }
 
+fn fit_siren_chart_uvs(
+    output: &MeshAsset,
+    target_uvs: &HashMap<usize, Vec2>,
+) -> Option<HashMap<usize, Vec2>> {
+    let samples = normalized_chart_samples(output, target_uvs)?;
+    if samples.len() < 3 {
+        return None;
+    }
+    let mut model = TinySiren::new(3, 32, 2, 15.0, samples.len() as u64);
+    let lr = 1.0e-3;
+    for _ in 0..700 {
+        model.zero_grads();
+        for sample in &samples {
+            model.accumulate_mse_grad(&sample.input, [sample.target.x, sample.target.y]);
+        }
+        model.step(lr, samples.len() as f64);
+    }
+
+    let mut fitted = HashMap::new();
+    for sample in samples {
+        let [x, y] = model.forward(&sample.input);
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        fitted.insert(sample.vertex, Vec2::new(x, y));
+    }
+    Some(fitted)
+}
+
+#[derive(Debug, Clone)]
+struct SirenSample {
+    vertex: usize,
+    input: [f64; 3],
+    target: Vec2,
+}
+
+fn normalized_chart_samples(
+    output: &MeshAsset,
+    target_uvs: &HashMap<usize, Vec2>,
+) -> Option<Vec<SirenSample>> {
+    let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut max = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for &vertex in target_uvs.keys() {
+        let p = *output.mesh.vertices.get(vertex)?;
+        min = Vec3::new(min.x.min(p.x), min.y.min(p.y), min.z.min(p.z));
+        max = Vec3::new(max.x.max(p.x), max.y.max(p.y), max.z.max(p.z));
+    }
+    let extent = Vec3::new(
+        (max.x - min.x).max(1.0e-12),
+        (max.y - min.y).max(1.0e-12),
+        (max.z - min.z).max(1.0e-12),
+    );
+
+    let mut samples = Vec::with_capacity(target_uvs.len());
+    for (&vertex, &target) in target_uvs {
+        let p = *output.mesh.vertices.get(vertex)?;
+        samples.push(SirenSample {
+            vertex,
+            input: [
+                2.0 * (p.x - min.x) / extent.x - 1.0,
+                2.0 * (p.y - min.y) / extent.y - 1.0,
+                2.0 * (p.z - min.z) / extent.z - 1.0,
+            ],
+            target,
+        });
+    }
+    Some(samples)
+}
+
+#[derive(Debug, Clone)]
+struct TinySiren {
+    input_dim: usize,
+    hidden_dim: usize,
+    output_dim: usize,
+    omega: f64,
+    w1: Vec<f64>,
+    b1: Vec<f64>,
+    w2: Vec<f64>,
+    b2: Vec<f64>,
+    gw1: Vec<f64>,
+    gb1: Vec<f64>,
+    gw2: Vec<f64>,
+    gb2: Vec<f64>,
+}
+
+impl TinySiren {
+    fn new(input_dim: usize, hidden_dim: usize, output_dim: usize, omega: f64, salt: u64) -> Self {
+        let mut rng = Lcg::new(0x9E37_79B9_7F4A_7C15 ^ salt);
+        let mut w1 = vec![0.0; hidden_dim * input_dim];
+        for value in &mut w1 {
+            *value = rng.uniform(-1.0 / input_dim as f64, 1.0 / input_dim as f64);
+        }
+        let hidden_scale = (6.0 / hidden_dim as f64).sqrt() / omega;
+        let mut w2 = vec![0.0; output_dim * hidden_dim];
+        for value in &mut w2 {
+            *value = rng.uniform(-hidden_scale, hidden_scale);
+        }
+        Self {
+            input_dim,
+            hidden_dim,
+            output_dim,
+            omega,
+            w1,
+            b1: vec![0.0; hidden_dim],
+            w2,
+            b2: vec![0.0; output_dim],
+            gw1: vec![0.0; hidden_dim * input_dim],
+            gb1: vec![0.0; hidden_dim],
+            gw2: vec![0.0; output_dim * hidden_dim],
+            gb2: vec![0.0; output_dim],
+        }
+    }
+
+    fn zero_grads(&mut self) {
+        self.gw1.fill(0.0);
+        self.gb1.fill(0.0);
+        self.gw2.fill(0.0);
+        self.gb2.fill(0.0);
+    }
+
+    fn forward(&self, input: &[f64; 3]) -> [f64; 2] {
+        let hidden = self.hidden(input);
+        let mut output = [0.0; 2];
+        for (o, out) in output.iter_mut().enumerate().take(self.output_dim) {
+            let mut value = self.b2[o];
+            for (h, &activation) in hidden.iter().enumerate().take(self.hidden_dim) {
+                value += self.w2[o * self.hidden_dim + h] * activation;
+            }
+            *out = value;
+        }
+        output
+    }
+
+    fn accumulate_mse_grad(&mut self, input: &[f64; 3], target: [f64; 2]) {
+        let mut z = vec![0.0; self.hidden_dim];
+        let mut hidden = vec![0.0; self.hidden_dim];
+        for h in 0..self.hidden_dim {
+            let mut value = self.b1[h];
+            for (i, &x) in input.iter().enumerate().take(self.input_dim) {
+                value += self.w1[h * self.input_dim + i] * x;
+            }
+            z[h] = value;
+            hidden[h] = (self.omega * value).sin();
+        }
+
+        let mut output = [0.0; 2];
+        for o in 0..self.output_dim {
+            output[o] = self.b2[o];
+            for (h, &activation) in hidden.iter().enumerate().take(self.hidden_dim) {
+                output[o] += self.w2[o * self.hidden_dim + h] * activation;
+            }
+        }
+
+        let mut grad_hidden = vec![0.0; self.hidden_dim];
+        for o in 0..self.output_dim {
+            let grad_out = output[o] - target[o];
+            self.gb2[o] += grad_out;
+            for (h, &activation) in hidden.iter().enumerate().take(self.hidden_dim) {
+                self.gw2[o * self.hidden_dim + h] += grad_out * activation;
+                grad_hidden[h] += grad_out * self.w2[o * self.hidden_dim + h];
+            }
+        }
+
+        for h in 0..self.hidden_dim {
+            let grad_z = grad_hidden[h] * self.omega * (self.omega * z[h]).cos();
+            self.gb1[h] += grad_z;
+            for (i, &x) in input.iter().enumerate().take(self.input_dim) {
+                self.gw1[h * self.input_dim + i] += grad_z * x;
+            }
+        }
+    }
+
+    fn hidden(&self, input: &[f64; 3]) -> Vec<f64> {
+        let mut hidden = vec![0.0; self.hidden_dim];
+        for h in 0..self.hidden_dim {
+            let mut value = self.b1[h];
+            for (i, &x) in input.iter().enumerate().take(self.input_dim) {
+                value += self.w1[h * self.input_dim + i] * x;
+            }
+            hidden[h] = (self.omega * value).sin();
+        }
+        hidden
+    }
+
+    fn step(&mut self, lr: f64, batch_size: f64) {
+        let scale = lr / batch_size.max(1.0);
+        for (param, grad) in self.w1.iter_mut().zip(self.gw1.iter()) {
+            *param -= scale * grad.clamp(-10.0, 10.0);
+        }
+        for (param, grad) in self.b1.iter_mut().zip(self.gb1.iter()) {
+            *param -= scale * grad.clamp(-10.0, 10.0);
+        }
+        for (param, grad) in self.w2.iter_mut().zip(self.gw2.iter()) {
+            *param -= scale * grad.clamp(-10.0, 10.0);
+        }
+        for (param, grad) in self.b2.iter_mut().zip(self.gb2.iter()) {
+            *param -= scale * grad.clamp(-10.0, 10.0);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Lcg {
+    state: u64,
+}
+
+impl Lcg {
+    fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    fn uniform(&mut self, min: f64, max: f64) -> f64 {
+        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let unit = ((self.state >> 11) as f64) / ((1_u64 << 53) as f64);
+        min + (max - min) * unit
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ChartGraph {
     vertices: Vec<usize>,
     boundary_loop: Vec<usize>,
     interior_vertices: Vec<usize>,
-    neighbors: HashMap<usize, Vec<usize>>,
+    weighted_neighbors: HashMap<usize, Vec<(usize, f64)>>,
 }
 
 impl ChartGraph {
@@ -360,7 +607,7 @@ impl ChartGraph {
         let mut vertices = Vec::<usize>::new();
         let mut seen_vertices = std::collections::HashSet::<usize>::new();
         let mut edge_counts = HashMap::<(usize, usize), usize>::new();
-        let mut neighbors = HashMap::<usize, Vec<usize>>::new();
+        let mut edge_weights = HashMap::<(usize, usize), f64>::new();
 
         for &face_index in &chart.face_indices {
             let face = *output.mesh.faces.get(face_index)?;
@@ -370,14 +617,27 @@ impl ChartGraph {
                 if seen_vertices.insert(vertex) {
                     vertices.push(vertex);
                 }
-                neighbors.entry(vertex).or_default();
             }
-            for (u, v) in [(a, b), (b, c), (c, a)] {
+            for (u, v, opposite) in [(a, b, c), (b, c, a), (c, a, b)] {
                 let edge = canonical_edge(u, v);
                 *edge_counts.entry(edge).or_insert(0) += 1;
-                push_unique(neighbors.entry(u).or_default(), v);
-                push_unique(neighbors.entry(v).or_default(), u);
+                let cot = cotangent_at(output, opposite, u, v).unwrap_or(0.0);
+                *edge_weights.entry(edge).or_insert(0.0) += 0.5 * cot;
             }
+        }
+
+        let mut weighted_neighbors = vertices
+            .iter()
+            .map(|&vertex| (vertex, Vec::<(usize, f64)>::new()))
+            .collect::<HashMap<_, _>>();
+        for (&(a, b), &raw_weight) in &edge_weights {
+            let weight = if raw_weight.is_finite() && raw_weight > 1.0e-8 {
+                raw_weight
+            } else {
+                1.0
+            };
+            weighted_neighbors.entry(a).or_default().push((b, weight));
+            weighted_neighbors.entry(b).or_default().push((a, weight));
         }
 
         let boundary_edges = edge_counts
@@ -399,9 +659,20 @@ impl ChartGraph {
             vertices,
             boundary_loop,
             interior_vertices,
-            neighbors,
+            weighted_neighbors,
         })
     }
+}
+
+fn cotangent_at(output: &MeshAsset, center: usize, edge_a: usize, edge_b: usize) -> Option<f64> {
+    let p = *output.mesh.vertices.get(center)?;
+    let a = output.mesh.vertices.get(edge_a)?.sub(p);
+    let b = output.mesh.vertices.get(edge_b)?.sub(p);
+    let denom = a.cross(b).norm_squared().sqrt();
+    if denom <= 1.0e-12 {
+        return None;
+    }
+    Some(dot(a, b) / denom)
 }
 
 fn ordered_boundary_loop(edges: &[(usize, usize)]) -> Option<Vec<usize>> {
@@ -479,12 +750,6 @@ fn canonical_edge(a: usize, b: usize) -> (usize, usize) {
         (a, b)
     } else {
         (b, a)
-    }
-}
-
-fn push_unique(values: &mut Vec<usize>, value: usize) {
-    if !values.contains(&value) {
-        values.push(value);
     }
 }
 
@@ -731,6 +996,47 @@ mod tests {
         assert_eq!(report.projected_charts, 0);
         assert_eq!(report.per_face_fallback_charts, 1);
         assert_eq!(output.texcoords.len(), 6);
+        assert!(metrics.is_locally_valid());
+    }
+
+    #[test]
+    fn neural_native_solver_produces_valid_chart_uvs() {
+        let input = MeshAsset::new(Mesh::new(
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+            ],
+            vec![Face([0, 1, 2]), Face([1, 3, 2])],
+        ));
+        let charts = vec![Chart::new(0, ChartKind::NeuralCandidate, vec![0, 1])];
+        let pack = AtlasPack {
+            islands: vec![PackedIsland {
+                id: 0,
+                offset: Vec2::new(0.0, 0.0),
+                size: Vec2::new(1.0, 1.0),
+                rotated: false,
+            }],
+            failed_islands: Vec::new(),
+            atlas_width: 1.0,
+            atlas_height: 1.0,
+            occupancy: 1.0,
+        };
+
+        let (output, report) = build_packed_atlas_with_options_and_report(
+            &input,
+            &charts,
+            &pack,
+            AtlasBuildOptions {
+                solver: AtlasSolverBackend::NeuralNative,
+            },
+        );
+        let metrics =
+            UvMetrics::evaluate_loop_uvs(&output.face_texcoords, &output.texcoords, 1.0e-12);
+
+        assert_eq!(report.solver, AtlasSolverBackend::NeuralNative);
+        assert_eq!(report.projected_charts, 1);
         assert!(metrics.is_locally_valid());
     }
 }
