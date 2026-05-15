@@ -1,0 +1,25 @@
+{
+  "fixtures": [
+    {
+      "path": "fixtures/simple_quad.obj",
+      "purpose": "Valid two-triangle OBJ smoke test for planning, packing, unwrap, and strict validation."
+    },
+    {
+      "path": "fixtures/non_manifold_fragment.obj",
+      "purpose": "Non-manifold topology fixture that should route to explicit fallback coverage."
+    },
+    {
+      "path": "fixtures/missing_loop_uv.obj",
+      "purpose": "Loop-UV validation fixture with a missing per-face texture-coordinate assignment."
+    },
+    {
+      "path": "fixtures/flipped_loop_uv.obj",
+      "purpose": "Loop-UV validation fixture with one flipped UV triangle."
+    }
+  ],
+  "future_fixture_sets": [
+    "Reduced redistributable versions of the five xatlas-cut paper failures.",
+    "Reduced redistributable representatives from the 25-asset Amara Spatial pilot.",
+    "Synthetic closed-manifold, sliver, tiny-component, multi-material, and high-aspect stress cases."
+  ]
+}

@@ -121,20 +121,44 @@ impl ProductionPipeline {
         );
 
         let charts = if topology.is_usable_for_charting() {
-            components
-                .into_iter()
-                .enumerate()
-                .map(|(id, faces)| {
-                    let kind = if faces.len() >= self.config.min_chart_faces {
-                        ChartKind::NeuralCandidate
-                    } else if self.config.allow_fallback {
-                        ChartKind::PcaFallback
-                    } else {
-                        ChartKind::ClassicalCandidate
-                    };
-                    Chart::new(id, kind, faces)
-                })
-                .collect::<Vec<_>>()
+            let mut charts = Vec::new();
+            let mut closed_components = 0;
+            for faces in components {
+                if component_boundary_edges(mesh, &faces) == 0 && self.config.allow_fallback {
+                    closed_components += 1;
+                    for face_index in faces {
+                        charts.push(Chart::new(
+                            charts.len(),
+                            ChartKind::PerFaceFallback,
+                            vec![face_index],
+                        ));
+                    }
+                    continue;
+                }
+
+                let kind = if faces.len() >= self.config.min_chart_faces {
+                    ChartKind::NeuralCandidate
+                } else if self.config.allow_fallback {
+                    ChartKind::PcaFallback
+                } else {
+                    ChartKind::ClassicalCandidate
+                };
+                charts.push(Chart::new(charts.len(), kind, faces));
+            }
+            if closed_components > 0 {
+                report = report.with_stage(
+                    StageReport::new("chart_cutting", StageStatus::Warning).with_note(format!(
+                        "closed_components={}, routed_to_per_face_fallback=true",
+                        closed_components
+                    )),
+                );
+            } else {
+                report = report.with_stage(
+                    StageReport::new("chart_cutting", StageStatus::Ok)
+                        .with_note("all_components_have_boundary=true"),
+                );
+            }
+            charts
         } else if self.config.allow_fallback {
             mesh.faces
                 .iter()
@@ -223,4 +247,19 @@ impl ProductionPipeline {
             pack,
         }
     }
+}
+
+fn component_boundary_edges(mesh: &Mesh, faces: &[usize]) -> usize {
+    let mut edge_counts = std::collections::HashMap::<(usize, usize), usize>::new();
+    for &face_index in faces {
+        let Some(face) = mesh.faces.get(face_index).copied() else {
+            continue;
+        };
+        let [a, b, c] = face.0;
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            let edge = if u <= v { (u, v) } else { (v, u) };
+            *edge_counts.entry(edge).or_insert(0) += 1;
+        }
+    }
+    edge_counts.values().filter(|&&count| count == 1).count()
 }

@@ -26,6 +26,11 @@ Implemented today:
 - Geometry-aware UV quality metrics: symmetric Dirichlet, conformal distortion,
   area distortion variance, determinant range, and flip counts.
 - Component-aware chart planning with explicit fallback accounting.
+- Deterministic native repair for exact duplicate vertices, invalid faces,
+  duplicate-index faces, degenerate faces, duplicate faces, and unreferenced
+  vertices.
+- Conservative closed-component chart cutting: components with no boundary are
+  routed to per-face fallback until full seam optimization is available.
 - Deterministic max-rects packing with padding, 90-degree rotation, occupancy,
   overlap checks, and out-of-bounds checks.
 - Native atlas writeback to OBJ/MTL with fresh packed loop UVs.
@@ -101,11 +106,13 @@ Or use the built binary:
 
 ```text
 neuraluv validate MESH [--json] [--report PATH] [--strict]
+neuraluv repair MESH OUT.obj [--json] [--report PATH]
 neuraluv plan MESH [--min-chart-faces N] [--atlas-width F] [--atlas-height F]
                 [--padding F] [--no-rotate] [--no-fallback] [--json] [--report PATH]
 neuraluv export-obj MESH OUT.obj
 neuraluv unwrap MESH --out OUT.obj [--solver auto|classic|neural-native|per-face|paper-neural]
-                [--paper-runner PATH] [--external-arg VALUE] [--json] [--report PATH] [--strict]
+                [--repair] [--paper-runner PATH] [--external-arg VALUE]
+                [--json] [--report PATH] [--strict]
 ```
 
 Examples:
@@ -116,8 +123,14 @@ cargo run -q -p neuraluv-cli -- validate fixtures/simple_quad.obj --json
 cargo run -q -p neuraluv-cli -- plan fixtures/simple_quad.obj \
   --atlas-width 1 --atlas-height 1 --padding 0.004 --json
 
+cargo run -q -p neuraluv-cli -- repair fixtures/non_manifold_fragment.obj \
+  /tmp/repaired.obj --json
+
 cargo run -q -p neuraluv-cli -- unwrap fixtures/simple_quad.obj \
   --out /tmp/simple_atlas.obj --solver classic --strict --json
+
+cargo run -q -p neuraluv-cli -- unwrap fixtures/non_manifold_fragment.obj \
+  --out /tmp/repaired_atlas.obj --solver neural-native --repair --strict --json
 
 cargo run -q -p neuraluv-cli -- unwrap fixtures/simple_quad.obj \
   --out /tmp/simple_neural_native.obj --solver neural-native --strict --json
@@ -214,17 +227,18 @@ the basic unwrap/write/validate loop.
 
 1. Robust mesh repair
 
-   Add deterministic cleanup for duplicated vertices, tiny slivers,
-   near-degenerate triangles, inconsistent winding, isolated fragments, and
-   non-manifold local neighborhoods. The current pipeline detects these cases
-   and can fall back, but it does not yet repair them into better charts.
+   The first native repair pass exists. Remaining work: tolerance-based vertex
+   welding, sliver simplification, inconsistent winding repair, local
+   non-manifold surgery, hole filling, and remeshing invalid neighborhoods into
+   better charts instead of simply detecting or falling back.
 
 2. Automatic seam cutting
 
    Add a native chart proposal system for closed or high-genus meshes. The
-   current planner splits connected components but does not generate optimized
-   seams. Production needs disk-chart extraction, recutting around bad
-   determinant regions, and retry/split logic for low-quality charts.
+   current planner now detects no-boundary components and conservatively routes
+   them to per-face fallback. Production still needs real disk-chart extraction,
+   seam scoring, recutting around bad determinant regions, and retry/split logic
+   for low-quality charts.
 
 3. Full native paper-method parity
 

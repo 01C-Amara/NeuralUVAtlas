@@ -1,7 +1,8 @@
 use neuraluv_core::{
-    build_packed_atlas_with_options_and_report, escape_json, load_mesh_asset, write_mtl_asset,
-    write_obj_asset_with_mtl, AtlasBuildOptions, AtlasSolverBackend, Face, Mesh, ProductionConfig,
-    ProductionPipeline, TopologyValidator, UvMetrics, UvQualityMetrics, Vec3,
+    build_packed_atlas_with_options_and_report, escape_json, load_mesh_asset, repair_asset,
+    write_mtl_asset, write_obj_asset_with_mtl, AtlasBuildOptions, AtlasSolverBackend, Face, Mesh,
+    ProductionConfig, ProductionPipeline, RepairOptions, RepairReport, TopologyValidator,
+    UvMetrics, UvQualityMetrics, Vec3,
 };
 use std::{fs, path::Path, process::Command};
 
@@ -13,6 +14,7 @@ fn main() {
         Some("plan-demo") => plan_demo(),
         Some("validate") => validate_path(&args[2..]),
         Some("plan") => plan_path(&args[2..]),
+        Some("repair") => repair_path(&args[2..]),
         Some("export-obj") => export_obj_path(&args[2..]),
         Some("unwrap") => unwrap_path(&args[2..]),
         Some(other) => {
@@ -37,10 +39,12 @@ fn print_help() {
     println!("                 Plan chart/fallback coverage for an OBJ, GLTF, or GLB mesh");
     println!("  export-obj MESH OUT.obj");
     println!("                 Export canonical OBJ with loop UVs, normals, and materials");
+    println!("  repair MESH OUT.obj [--json] [--report PATH]");
+    println!("                 Repair exact duplicates, invalid faces, degenerates, and unreferenced vertices");
     println!(
         "  unwrap MESH --out OUT.obj [--solver auto|classic|neural-native|per-face|paper-neural]"
     );
-    println!("           [--paper-runner PATH] [--external-arg VALUE] [--json] [--report PATH] [--strict]");
+    println!("           [--repair] [--paper-runner PATH] [--external-arg VALUE] [--json] [--report PATH] [--strict]");
     println!(
         "                 Run planning/packing, write OBJ/MTL output, and validate generated UVs"
     );
@@ -204,6 +208,44 @@ fn export_obj_path(args: &[String]) {
     );
 }
 
+fn repair_path(args: &[String]) {
+    let Some(input_path) = args.first() else {
+        eprintln!("repair requires an input OBJ, GLTF, or GLB path");
+        std::process::exit(2);
+    };
+    let Some(output_path) = args.get(1) else {
+        eprintln!("repair requires an output OBJ path");
+        std::process::exit(2);
+    };
+    let output = parse_output_options(&args[2..]).unwrap_or_else(|err| {
+        eprintln!("{err}");
+        std::process::exit(2);
+    });
+
+    let asset = load_mesh_asset(input_path).unwrap_or_else(|err| {
+        eprintln!("{err}");
+        std::process::exit(1);
+    });
+    let (repaired, report) = repair_asset(&asset, RepairOptions::default());
+    write_obj_bundle(&repaired, output_path);
+
+    let json = repair_json(input_path, output_path, report);
+    emit_output(&json, &output);
+    if !output.json {
+        println!("wrote: {output_path}");
+        println!(
+            "wrote: {}",
+            Path::new(output_path).with_extension("mtl").display()
+        );
+        println!(
+            "vertices: {} -> {}",
+            report.input_vertices, report.output_vertices
+        );
+        println!("faces: {} -> {}", report.input_faces, report.output_faces);
+        println!("changed: {}", report.changed());
+    }
+}
+
 fn unwrap_path(args: &[String]) {
     let Some(input_path) = args.first() else {
         eprintln!("unwrap requires an input OBJ, GLTF, or GLB path");
@@ -214,14 +256,27 @@ fn unwrap_path(args: &[String]) {
         std::process::exit(2);
     });
 
-    let asset = load_mesh_asset(input_path).unwrap_or_else(|err| {
+    let loaded_asset = load_mesh_asset(input_path).unwrap_or_else(|err| {
         eprintln!("{err}");
         std::process::exit(1);
     });
+    let (asset, repair_report, external_input_path) = if options.repair {
+        let (repaired, report) = repair_asset(&loaded_asset, RepairOptions::default());
+        let external_path = if options.external_solver.is_some() {
+            let path = format!("/tmp/neuraluv_repaired_{}.obj", std::process::id());
+            write_obj_bundle(&repaired, &path);
+            path
+        } else {
+            input_path.clone()
+        };
+        (repaired, Some(report), external_path)
+    } else {
+        (loaded_asset, None, input_path.clone())
+    };
     let pipeline = ProductionPipeline::new(config);
     let plan = pipeline.plan_mesh_with_pack(&asset.mesh);
     if let Some(external) = &options.external_solver {
-        run_external_solver(input_path, &output_obj, external);
+        run_external_solver(&external_input_path, &output_obj, external);
         let output_asset = load_mesh_asset(&output_obj).unwrap_or_else(|err| {
             eprintln!("external solver wrote an unreadable OBJ: {err}");
             std::process::exit(1);
@@ -249,6 +304,7 @@ fn unwrap_path(args: &[String]) {
             fallback_charts,
             plan.coverage.to_json(),
             plan.report.to_json(),
+            repair_report_json(repair_report),
             output_uv_metrics.to_json(),
             output_quality_metrics.to_json(),
         );
@@ -295,6 +351,7 @@ fn unwrap_path(args: &[String]) {
         fallback_charts,
         plan.coverage.to_json(),
         plan.report.to_json(),
+        repair_report_json(repair_report),
         atlas_report.to_json(),
         output_uv_metrics.to_json(),
         output_quality_metrics.to_json(),
@@ -519,6 +576,10 @@ fn parse_unwrap_args(args: &[String]) -> Result<(ProductionConfig, String, Unwra
                 options.output.strict = true;
                 i += 1;
             }
+            "--repair" => {
+                options.repair = true;
+                i += 1;
+            }
             "--report" => {
                 options.output.report_path = Some(
                     args.get(i + 1)
@@ -614,6 +675,7 @@ struct UnwrapOptions {
     output: OutputOptions,
     atlas: AtlasBuildOptions,
     external_solver: Option<ExternalSolverOptions>,
+    repair: bool,
 }
 
 impl Default for UnwrapOptions {
@@ -622,6 +684,7 @@ impl Default for UnwrapOptions {
             output: OutputOptions::default(),
             atlas: AtlasBuildOptions::default(),
             external_solver: None,
+            repair: false,
         }
     }
 }
@@ -709,6 +772,27 @@ fn validation_json(
     )
 }
 
+fn repair_json(input_path: &str, output_path: &str, report: RepairReport) -> String {
+    format!(
+        concat!(
+            "{{",
+            "\"input_path\":\"{}\",",
+            "\"output_path\":\"{}\",",
+            "\"repair\":{}",
+            "}}"
+        ),
+        escape_json(input_path),
+        escape_json(output_path),
+        report.to_json()
+    )
+}
+
+fn repair_report_json(report: Option<RepairReport>) -> String {
+    report
+        .map(RepairReport::to_json)
+        .unwrap_or_else(|| "null".to_string())
+}
+
 fn plan_json(
     path: &str,
     charts: usize,
@@ -745,6 +829,7 @@ fn unwrap_json(
     fallback_charts: usize,
     coverage_json: String,
     pipeline_json: String,
+    repair_json: String,
     atlas_report_json: String,
     output_uv_metrics_json: String,
     output_quality_metrics_json: String,
@@ -759,6 +844,7 @@ fn unwrap_json(
             "\"fallback_charts\":{},",
             "\"coverage\":{},",
             "\"pipeline\":{}",
+            ",\"repair\":{}",
             ",\"atlas_writeback\":{}",
             ",\"output_uv_metrics\":{}",
             ",\"output_quality_metrics\":{}",
@@ -771,6 +857,7 @@ fn unwrap_json(
         fallback_charts,
         coverage_json,
         pipeline_json,
+        repair_json,
         atlas_report_json,
         output_uv_metrics_json,
         output_quality_metrics_json
@@ -788,6 +875,7 @@ fn unwrap_external_json(
     fallback_charts: usize,
     coverage_json: String,
     pipeline_json: String,
+    repair_json: String,
     output_uv_metrics_json: String,
     output_quality_metrics_json: String,
 ) -> String {
@@ -804,6 +892,7 @@ fn unwrap_external_json(
             "\"fallback_charts\":{},",
             "\"coverage\":{},",
             "\"pipeline\":{}",
+            ",\"repair\":{}",
             ",\"output_uv_metrics\":{}",
             ",\"output_quality_metrics\":{}",
             "}}"
@@ -822,6 +911,7 @@ fn unwrap_external_json(
         fallback_charts,
         coverage_json,
         pipeline_json,
+        repair_json,
         output_uv_metrics_json,
         output_quality_metrics_json
     )

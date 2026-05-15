@@ -6,6 +6,7 @@ pub mod io;
 pub mod mesh;
 pub mod pack;
 pub mod pipeline;
+pub mod repair;
 pub mod report;
 pub mod topology;
 pub mod uv;
@@ -30,6 +31,9 @@ pub use pack::{
     ShelfPacker,
 };
 pub use pipeline::{CoverageSummary, ProductionConfig, ProductionPipeline, ProductionPlan};
+pub use repair::{
+    repair_asset, repair_ratio, repair_ratio_json, repair_summary_note, RepairOptions, RepairReport,
+};
 pub use report::{escape_json, finite_json_number, PipelineReport, StageReport, StageStatus};
 pub use topology::{connected_face_components, TopologyReport, TopologyValidator};
 pub use uv::{UvMetrics, UvQualityMetrics, UvSet};
