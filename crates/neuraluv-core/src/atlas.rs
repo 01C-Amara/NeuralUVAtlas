@@ -163,8 +163,14 @@ fn assign_neural_native_chart(
     let Some(target_uvs) = harmonic_chart_uvs(output, chart, island) else {
         return assign_harmonic_chart(output, chart, island);
     };
+    let target_energy = chart_stable_dirichlet_energy(output, chart, &target_uvs);
     if let Some(neural_uvs) = fit_siren_chart_uvs(output, &target_uvs) {
-        if chart_uvs_are_valid(output, chart, &neural_uvs) {
+        let neural_energy = chart_stable_dirichlet_energy(output, chart, &neural_uvs);
+        let quality_ok = match (target_energy, neural_energy) {
+            (Some(target), Some(neural)) => neural <= target * 1.05,
+            _ => true,
+        };
+        if quality_ok && chart_uvs_are_valid(output, chart, &neural_uvs) {
             return write_shared_chart_uvs(output, chart, &neural_uvs);
         }
     }
@@ -339,6 +345,37 @@ fn chart_uvs_are_valid(
         }
     }
     true
+}
+
+fn chart_stable_dirichlet_energy(
+    output: &MeshAsset,
+    chart: &Chart,
+    chart_uvs: &HashMap<usize, Vec2>,
+) -> Option<f64> {
+    let mut weighted_energy = 0.0_f64;
+    let mut total_area = 0.0_f64;
+    for &face_index in &chart.face_indices {
+        let face = *output.mesh.faces.get(face_index)?;
+        let uv = face_uvs(face, chart_uvs)?;
+        let (j, area) = local_face_jacobian(output, face, uv)?;
+        let frob_sq = j[0][0] * j[0][0] + j[0][1] * j[0][1] + j[1][0] * j[1][0] + j[1][1] * j[1][1];
+        let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+        if !frob_sq.is_finite() || !det.is_finite() || !area.is_finite() {
+            return None;
+        }
+        weighted_energy += area * (frob_sq + frob_sq * stable_inverse_det_sq(det, 1.0e-4));
+        total_area += area;
+    }
+    (total_area > 0.0 && weighted_energy.is_finite()).then_some(weighted_energy / total_area)
+}
+
+fn stable_inverse_det_sq(det: f64, epsilon: f64) -> f64 {
+    if det > epsilon {
+        return 1.0 / (det * det);
+    }
+    let delta = det - epsilon;
+    1.0 / (epsilon * epsilon) - 2.0 * delta / epsilon.powi(3)
+        + 3.0 * delta * delta / epsilon.powi(4)
 }
 
 fn normalize_chart_uvs(
@@ -834,6 +871,45 @@ fn face_uvs(face: Face, chart_uvs: &HashMap<usize, Vec2>) -> Option<[Vec2; 3]> {
     ])
 }
 
+fn local_face_jacobian(
+    output: &MeshAsset,
+    face: Face,
+    uv: [Vec2; 3],
+) -> Option<([[f64; 2]; 2], f64)> {
+    let [a, b, c] = face.0;
+    let pa = *output.mesh.vertices.get(a)?;
+    let pb = *output.mesh.vertices.get(b)?;
+    let pc = *output.mesh.vertices.get(c)?;
+    let edge_u = pb.sub(pa);
+    let edge_v = pc.sub(pa);
+    let x2 = edge_u.norm_squared().sqrt();
+    if x2 <= 1.0e-12 {
+        return None;
+    }
+    let normal = edge_u.cross(edge_v);
+    let area2 = normal.norm_squared().sqrt();
+    if area2 <= 1.0e-12 {
+        return None;
+    }
+    let u_axis = Vec3::new(edge_u.x / x2, edge_u.y / x2, edge_u.z / x2);
+    let x3 = dot(edge_v, u_axis);
+    let y3 = area2 / x2;
+    if y3 <= 1.0e-12 {
+        return None;
+    }
+
+    let du2 = Vec2::new(uv[1].x - uv[0].x, uv[1].y - uv[0].y);
+    let du3 = Vec2::new(uv[2].x - uv[0].x, uv[2].y - uv[0].y);
+    let inv00 = 1.0 / x2;
+    let inv01 = -x3 / (x2 * y3);
+    let inv11 = 1.0 / y3;
+    let j = [
+        [du2.x * inv00, du2.x * inv01 + du3.x * inv11],
+        [du2.y * inv00, du2.y * inv01 + du3.y * inv11],
+    ];
+    Some((j, 0.5 * area2))
+}
+
 fn dot(a: Vec3, b: Vec3) -> f64 {
     a.x * b.x + a.y * b.y + a.z * b.z
 }
@@ -1038,5 +1114,28 @@ mod tests {
         assert_eq!(report.solver, AtlasSolverBackend::NeuralNative);
         assert_eq!(report.projected_charts, 1);
         assert!(metrics.is_locally_valid());
+    }
+
+    #[test]
+    fn stable_dirichlet_extension_is_finite_for_inverted_faces() {
+        let input = MeshAsset::new(Mesh::new(
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            ],
+            vec![Face([0, 1, 2])],
+        ));
+        let chart = Chart::new(0, ChartKind::NeuralCandidate, vec![0]);
+        let chart_uvs = HashMap::from([
+            (0, Vec2::new(0.0, 0.0)),
+            (1, Vec2::new(0.0, 1.0)),
+            (2, Vec2::new(1.0, 0.0)),
+        ]);
+
+        let energy = chart_stable_dirichlet_energy(&input, &chart, &chart_uvs)
+            .expect("stable energy remains defined");
+        assert!(energy.is_finite());
+        assert!(energy > 1.0e8);
     }
 }
