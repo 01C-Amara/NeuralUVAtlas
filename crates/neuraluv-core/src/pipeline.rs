@@ -10,7 +10,10 @@ use crate::{
 pub struct ProductionConfig {
     pub min_chart_faces: usize,
     pub min_det_threshold: f64,
+    pub atlas_width: f64,
+    pub atlas_height: f64,
     pub padding: f64,
+    pub allow_rotate_90: bool,
     pub allow_fallback: bool,
 }
 
@@ -19,7 +22,10 @@ impl Default for ProductionConfig {
         Self {
             min_chart_faces: 16,
             min_det_threshold: 1.0e-2,
+            atlas_width: 1.0,
+            atlas_height: 1.0,
             padding: 0.002,
+            allow_rotate_90: true,
             allow_fallback: true,
         }
     }
@@ -161,8 +167,10 @@ impl ProductionPipeline {
         let pack = ShelfPacker::pack(
             &islands,
             PackingOptions {
+                atlas_width: self.config.atlas_width,
+                atlas_height: self.config.atlas_height,
                 padding: self.config.padding,
-                ..PackingOptions::default()
+                allow_rotate_90: self.config.allow_rotate_90,
             },
         );
 

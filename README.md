@@ -75,7 +75,7 @@ neuraluv validate-demo
 neuraluv plan-demo
 neuraluv validate mesh.obj
 neuraluv plan mesh.obj
-neuraluv plan mesh.obj --min-chart-faces 32 --padding 0.004
+neuraluv plan mesh.obj --min-chart-faces 32 --atlas-width 1 --atlas-height 1 --padding 0.004
 neuraluv validate mesh.obj --json --report validation.json
 neuraluv plan mesh.obj --json --report plan.json
 ```

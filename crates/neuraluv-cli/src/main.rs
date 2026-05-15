@@ -29,9 +29,8 @@ fn print_help() {
     println!("  plan-demo      Run the production planning skeleton on a built-in mesh");
     println!("  validate OBJ [--json] [--report PATH]");
     println!("                 Validate an OBJ mesh");
-    println!(
-        "  plan OBJ [--min-chart-faces N] [--padding F] [--no-fallback] [--json] [--report PATH]"
-    );
+    println!("  plan OBJ [--min-chart-faces N] [--atlas-width F] [--atlas-height F]");
+    println!("           [--padding F] [--no-rotate] [--no-fallback] [--json] [--report PATH]");
     println!("                 Plan chart/fallback coverage for an OBJ mesh");
 }
 
@@ -177,6 +176,28 @@ fn parse_plan_args(args: &[String]) -> Result<(ProductionConfig, OutputOptions),
                     .parse::<f64>()
                     .map_err(|err| format!("invalid --padding value: {err}"))?;
                 i += 2;
+            }
+            "--atlas-width" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--atlas-width requires a value".to_string())?;
+                config.atlas_width = value
+                    .parse::<f64>()
+                    .map_err(|err| format!("invalid --atlas-width value: {err}"))?;
+                i += 2;
+            }
+            "--atlas-height" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--atlas-height requires a value".to_string())?;
+                config.atlas_height = value
+                    .parse::<f64>()
+                    .map_err(|err| format!("invalid --atlas-height value: {err}"))?;
+                i += 2;
+            }
+            "--no-rotate" => {
+                config.allow_rotate_90 = false;
+                i += 1;
             }
             "--no-fallback" => {
                 config.allow_fallback = false;
