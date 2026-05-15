@@ -2,6 +2,7 @@
 members = [
     "crates/neuraluv-core",
     "crates/neuraluv-cli",
+    "crates/neuraluv-ffi",
 ]
 resolver = "2"
 

@@ -38,6 +38,8 @@ Implemented today:
 - External paper solver mode: `paper-neural`, using the adapter in the research
   repo.
 - Strict CI-friendly exits for validation and unwrap commands.
+- C ABI scaffold through `neuraluv-ffi` for validation, repair, and native
+  unwrap JSON calls.
 - Regression fixtures for valid OBJ, non-manifold fallback, missing UVs, and
   flipped UVs.
 
@@ -62,6 +64,9 @@ Cargo.toml
 crates/
   neuraluv-core/      Native geometry, IO, topology, UV, chart, pack, atlas, pipeline code
   neuraluv-cli/       Batch CLI wrapper around neuraluv-core
+  neuraluv-ffi/       C ABI wrapper that returns JSON reports through owned strings
+include/
+  neuraluv.h          Public C header for the FFI surface
 docs/
   production_strategy.md
 fixtures/
@@ -88,6 +93,7 @@ The main core modules are:
 cd /projects/sadegh/NeuralUVAtlas
 cargo build
 cargo test
+cargo build -p neuraluv-ffi --release
 ```
 
 Run the CLI from Cargo:
@@ -275,9 +281,9 @@ the basic unwrap/write/validate loop.
 
 7. API/FFI surface
 
-   Add stable Rust library examples, a C ABI for DCC/tool integrations, and
-   optional Python bindings for research workflows. Every boundary should pass
-   through the same validation and report schema.
+   The first C ABI exists for validate, repair, and native unwrap JSON calls.
+   Remaining work: publish a versioned C header, add examples for C/C++/Python
+   callers, provide binary packaging, and stabilize ABI compatibility rules.
 
 ## Relationship To The Paper Repo
 
