@@ -1,0 +1,7 @@
+# Minimal OBJ fixture for NeuralUVAtlas CLI smoke tests.
+v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+usemtl body
+f 1 2 3 4

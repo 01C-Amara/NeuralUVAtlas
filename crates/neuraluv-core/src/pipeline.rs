@@ -3,7 +3,7 @@ use crate::{
     mesh::Mesh,
     pack::{Island, PackingOptions, ShelfPacker},
     report::{PipelineReport, StageReport, StageStatus},
-    topology::TopologyValidator,
+    topology::{connected_face_components, TopologyValidator},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -66,32 +66,49 @@ impl ProductionPipeline {
         } else {
             StageStatus::Failed
         };
-        report = report.with_stage(
-            StageReport::new("topology", topology_status).with_note(format!(
+        report = report.with_stage(StageReport::new("topology", topology_status).with_note(
+            format!(
                 "components={}, boundary_edges={}, non_manifold_edges={}, degenerate_faces={}",
                 topology.connected_components,
                 topology.boundary_edges,
                 topology.non_manifold_edges,
                 topology.degenerate_faces
-            )),
+            ),
+        ));
+
+        let components = connected_face_components(mesh);
+        report = report.with_stage(
+            StageReport::new("components", StageStatus::Ok)
+                .with_note(format!("components={}", components.len())),
         );
 
-        let kind = if topology.is_usable_for_charting() && mesh.faces.len() >= self.config.min_chart_faces {
-            ChartKind::NeuralCandidate
+        let charts = if topology.is_usable_for_charting() {
+            components
+                .into_iter()
+                .enumerate()
+                .map(|(id, faces)| {
+                    let kind = if faces.len() >= self.config.min_chart_faces {
+                        ChartKind::NeuralCandidate
+                    } else if self.config.allow_fallback {
+                        ChartKind::PcaFallback
+                    } else {
+                        ChartKind::ClassicalCandidate
+                    };
+                    Chart::new(id, kind, faces)
+                })
+                .collect::<Vec<_>>()
         } else if self.config.allow_fallback {
-            ChartKind::PerFaceFallback
-        } else {
-            ChartKind::ClassicalCandidate
-        };
-
-        let charts = if matches!(kind, ChartKind::PerFaceFallback) {
             mesh.faces
                 .iter()
                 .enumerate()
-                .map(|(i, _)| Chart::new(i, kind, vec![i]))
+                .map(|(i, _)| Chart::new(i, ChartKind::PerFaceFallback, vec![i]))
                 .collect::<Vec<_>>()
         } else {
-            vec![Chart::new(0, kind, (0..mesh.faces.len()).collect())]
+            vec![Chart::new(
+                0,
+                ChartKind::ClassicalCandidate,
+                (0..mesh.faces.len()).collect(),
+            )]
         };
 
         let neural_faces = charts
@@ -101,7 +118,12 @@ impl ProductionPipeline {
             .sum();
         let fallback_faces = charts
             .iter()
-            .filter(|chart| matches!(chart.kind, ChartKind::PcaFallback | ChartKind::PerFaceFallback))
+            .filter(|chart| {
+                matches!(
+                    chart.kind,
+                    ChartKind::PcaFallback | ChartKind::PerFaceFallback
+                )
+            })
             .map(Chart::face_count)
             .sum();
         let coverage = CoverageSummary {

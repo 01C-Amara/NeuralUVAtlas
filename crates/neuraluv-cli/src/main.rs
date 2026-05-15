@@ -1,5 +1,5 @@
 use neuraluv_core::{
-    Face, Mesh, ProductionConfig, ProductionPipeline, TopologyValidator, Vec3,
+    load_obj, Face, Mesh, ProductionConfig, ProductionPipeline, TopologyValidator, Vec3,
 };
 
 fn main() {
@@ -8,6 +8,8 @@ fn main() {
         Some("help") | None => print_help(),
         Some("validate-demo") => validate_demo(),
         Some("plan-demo") => plan_demo(),
+        Some("validate") => validate_path(args.get(2)),
+        Some("plan") => plan_path(args.get(2)),
         Some(other) => {
             eprintln!("unknown command: {other}");
             print_help();
@@ -23,6 +25,8 @@ fn print_help() {
     println!("  help           Show this message");
     println!("  validate-demo  Run topology validation on a built-in square mesh");
     println!("  plan-demo      Run the production planning skeleton on a built-in mesh");
+    println!("  validate OBJ   Validate an OBJ mesh");
+    println!("  plan OBJ       Plan chart/fallback coverage for an OBJ mesh");
 }
 
 fn validate_demo() {
@@ -43,6 +47,64 @@ fn plan_demo() {
     println!("charts: {}", charts.len());
     println!("coverage_ratio: {:.3}", coverage.coverage_ratio());
     println!("atlas_occupancy: {:.3}", report.atlas_occupancy);
+    println!("status: {:?}", report.status);
+}
+
+fn validate_path(path: Option<&String>) {
+    let Some(path) = path else {
+        eprintln!("validate requires an OBJ path");
+        std::process::exit(2);
+    };
+    let obj = load_obj(path).unwrap_or_else(|err| {
+        eprintln!("{err}");
+        std::process::exit(1);
+    });
+    let report = TopologyValidator::default().validate(&obj.mesh);
+    println!("path: {path}");
+    println!("vertices: {}", report.vertex_count);
+    println!("faces: {}", report.face_count);
+    println!("materials: {}", obj.material_names.len());
+    println!("boundary_edges: {}", report.boundary_edges);
+    println!("non_manifold_edges: {}", report.non_manifold_edges);
+    println!("degenerate_faces: {}", report.degenerate_faces);
+    println!("connected_components: {}", report.connected_components);
+    println!("usable_for_charting: {}", report.is_usable_for_charting());
+}
+
+fn plan_path(path: Option<&String>) {
+    let Some(path) = path else {
+        eprintln!("plan requires an OBJ path");
+        std::process::exit(2);
+    };
+    let obj = load_obj(path).unwrap_or_else(|err| {
+        eprintln!("{err}");
+        std::process::exit(1);
+    });
+    let pipeline = ProductionPipeline::new(ProductionConfig::default());
+    let (charts, coverage, report) = pipeline.plan_mesh(&obj.mesh);
+    let neural_charts = charts
+        .iter()
+        .filter(|chart| matches!(chart.kind, neuraluv_core::ChartKind::NeuralCandidate))
+        .count();
+    let fallback_charts = charts
+        .iter()
+        .filter(|chart| {
+            matches!(
+                chart.kind,
+                neuraluv_core::ChartKind::PcaFallback | neuraluv_core::ChartKind::PerFaceFallback
+            )
+        })
+        .count();
+
+    println!("path: {path}");
+    println!("charts: {}", charts.len());
+    println!("neural_charts: {neural_charts}");
+    println!("fallback_charts: {fallback_charts}");
+    println!("input_faces: {}", coverage.input_faces);
+    println!("neural_faces: {}", coverage.neural_faces);
+    println!("fallback_faces: {}", coverage.fallback_faces);
+    println!("coverage_ratio: {:.6}", coverage.coverage_ratio());
+    println!("atlas_occupancy: {:.6}", report.atlas_occupancy);
     println!("status: {:?}", report.status);
 }
 

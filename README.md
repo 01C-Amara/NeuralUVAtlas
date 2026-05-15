@@ -73,7 +73,11 @@ The current scaffold already includes dependency-free demo commands:
 ```bash
 neuraluv validate-demo
 neuraluv plan-demo
+neuraluv validate mesh.obj
+neuraluv plan mesh.obj
 ```
+
+The OBJ path is intentionally minimal at this stage: triangular and polygonal faces are supported, polygons are fan-triangulated, material names are recorded from `usemtl`, and UV/normal indices are tolerated but not yet preserved in the canonical mesh.
 
 ## Relationship To The Paper Repo
 

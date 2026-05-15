@@ -104,9 +104,72 @@ impl TopologyValidator {
     }
 }
 
+pub fn connected_face_components(mesh: &Mesh) -> Vec<Vec<usize>> {
+    let adjacency = face_adjacency(mesh);
+    let mut seen = HashSet::new();
+    let mut components = Vec::new();
+
+    for start in 0..mesh.faces.len() {
+        if seen.contains(&start) {
+            continue;
+        }
+
+        let mut component = Vec::new();
+        let mut stack = vec![start];
+        seen.insert(start);
+        while let Some(face) = stack.pop() {
+            component.push(face);
+            for &next in &adjacency[face] {
+                if seen.insert(next) {
+                    stack.push(next);
+                }
+            }
+        }
+        component.sort_unstable();
+        components.push(component);
+    }
+
+    components
+}
+
+fn face_adjacency(mesh: &Mesh) -> Vec<Vec<usize>> {
+    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); mesh.faces.len()];
+    let mut edge_to_faces: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+
+    for (face_index, &face) in mesh.faces.iter().enumerate() {
+        let [a, b, c] = face.0;
+        if a >= mesh.vertices.len()
+            || b >= mesh.vertices.len()
+            || c >= mesh.vertices.len()
+            || face.has_duplicate_indices()
+        {
+            continue;
+        }
+
+        for edge in face_edges(face) {
+            edge_to_faces.entry(edge).or_default().push(face_index);
+        }
+    }
+
+    for faces in edge_to_faces.values() {
+        for i in 0..faces.len() {
+            for j in (i + 1)..faces.len() {
+                adjacency[faces[i]].push(faces[j]);
+                adjacency[faces[j]].push(faces[i]);
+            }
+        }
+    }
+
+    adjacency
+}
+
 fn face_edges(face: Face) -> [(usize, usize); 3] {
     let [a, b, c] = face.0;
-    [canonical_edge(a, b), canonical_edge(b, c), canonical_edge(c, a)]
+    [
+        canonical_edge(a, b),
+        canonical_edge(b, c),
+        canonical_edge(c, a),
+    ]
 }
 
 fn canonical_edge(a: usize, b: usize) -> (usize, usize) {
@@ -161,5 +224,23 @@ mod tests {
         assert_eq!(report.boundary_edges, 4);
         assert_eq!(report.connected_components, 1);
         assert!(report.is_usable_for_charting());
+    }
+
+    #[test]
+    fn extracts_disconnected_components() {
+        let mesh = Mesh::new(
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(10.0, 0.0, 0.0),
+                Vec3::new(11.0, 0.0, 0.0),
+                Vec3::new(10.0, 1.0, 0.0),
+            ],
+            vec![Face([0, 1, 2]), Face([3, 4, 5])],
+        );
+
+        let components = connected_face_components(&mesh);
+        assert_eq!(components, vec![vec![0], vec![1]]);
     }
 }

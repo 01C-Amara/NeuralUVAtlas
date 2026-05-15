@@ -68,7 +68,11 @@ impl ShelfPacker {
             b.height
                 .partial_cmp(&a.height)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| b.area.partial_cmp(&a.area).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| {
+                    b.area
+                        .partial_cmp(&a.area)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
                 .then_with(|| a.id.cmp(&b.id))
         });
 
@@ -112,7 +116,10 @@ impl ShelfPacker {
             packed.push(PackedIsland {
                 id: island.id,
                 offset: Vec2::new(cursor_x + options.padding, cursor_y + options.padding),
-                size: Vec2::new(width - 2.0 * options.padding, height - 2.0 * options.padding),
+                size: Vec2::new(
+                    width - 2.0 * options.padding,
+                    height - 2.0 * options.padding,
+                ),
                 rotated,
             });
             cursor_x += width;
