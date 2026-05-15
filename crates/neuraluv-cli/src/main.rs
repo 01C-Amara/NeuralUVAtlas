@@ -1,6 +1,6 @@
 use neuraluv_core::{
-    escape_json, load_mesh_asset, Face, Mesh, ProductionConfig, ProductionPipeline,
-    TopologyValidator, UvMetrics, Vec3,
+    escape_json, load_mesh_asset, write_obj_asset, Face, Mesh, ProductionConfig,
+    ProductionPipeline, TopologyValidator, UvMetrics, Vec3,
 };
 use std::fs;
 
@@ -12,6 +12,7 @@ fn main() {
         Some("plan-demo") => plan_demo(),
         Some("validate") => validate_path(&args[2..]),
         Some("plan") => plan_path(&args[2..]),
+        Some("export-obj") => export_obj_path(&args[2..]),
         Some(other) => {
             eprintln!("unknown command: {other}");
             print_help();
@@ -32,6 +33,8 @@ fn print_help() {
     println!("  plan MESH [--min-chart-faces N] [--atlas-width F] [--atlas-height F]");
     println!("           [--padding F] [--no-rotate] [--no-fallback] [--json] [--report PATH]");
     println!("                 Plan chart/fallback coverage for an OBJ, GLTF, or GLB mesh");
+    println!("  export-obj MESH OUT.obj");
+    println!("                 Export canonical OBJ with loop UVs, normals, and materials");
 }
 
 fn validate_demo() {
@@ -153,6 +156,31 @@ fn plan_path(args: &[String]) {
         println!("atlas_occupancy: {:.6}", report.atlas_occupancy);
         println!("status: {:?}", report.status);
     }
+}
+
+fn export_obj_path(args: &[String]) {
+    let Some(input_path) = args.first() else {
+        eprintln!("export-obj requires an input OBJ, GLTF, or GLB path");
+        std::process::exit(2);
+    };
+    let Some(output_path) = args.get(1) else {
+        eprintln!("export-obj requires an output OBJ path");
+        std::process::exit(2);
+    };
+    if args.len() > 2 {
+        eprintln!("export-obj accepts exactly two paths");
+        std::process::exit(2);
+    }
+
+    let asset = load_mesh_asset(input_path).unwrap_or_else(|err| {
+        eprintln!("{err}");
+        std::process::exit(1);
+    });
+    fs::write(output_path, write_obj_asset(&asset)).unwrap_or_else(|err| {
+        eprintln!("failed to write {output_path}: {err}");
+        std::process::exit(1);
+    });
+    println!("wrote: {output_path}");
 }
 
 fn parse_plan_args(args: &[String]) -> Result<(ProductionConfig, OutputOptions), String> {

@@ -79,6 +79,7 @@ neuraluv plan mesh.obj
 neuraluv plan mesh.obj --min-chart-faces 32 --atlas-width 1 --atlas-height 1 --padding 0.004
 neuraluv validate mesh.obj --json --report validation.json
 neuraluv plan mesh.obj --json --report plan.json
+neuraluv export-obj mesh.glb canonical.obj
 ```
 
 The OBJ path is intentionally minimal at this stage: triangular and polygonal faces are supported, polygons are fan-triangulated, material names are recorded from `usemtl`, and texture coordinates plus normals are preserved per face corner for downstream loop-level validation/export. GLTF/GLB ingest supports triangle primitives with scene/node transforms, positions, first UV set, normals, and material names.

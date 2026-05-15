@@ -13,7 +13,7 @@ pub use chart::{Chart, ChartKind, ChartQuality};
 pub use io::{
     gltf::load_gltf,
     load_mesh_asset,
-    obj::{load_obj, parse_obj, write_obj, ObjMesh},
+    obj::{load_obj, parse_obj, write_obj, write_obj_asset, ObjMesh},
     MeshAsset,
 };
 pub use mesh::{Face, Mesh, Vec2, Vec3};
