@@ -39,8 +39,9 @@ Implemented today:
 - Embedded-buffer `.gltf` and binary `.glb` export with loop-expanded vertices
   and UVs.
 - Native solver modes: `auto`, `classic`, `neural-native`, and `per-face`.
-- Native `neural-native` includes low-frequency Laplacian chart features, a
-  small-chart analytic-gradient stable-Symmetric-Dirichlet refinement pass, and a finite
+- Native `neural-native` includes low-frequency Laplacian chart features,
+  reverse-mode stable-Symmetric-Dirichlet training through SIREN weights, a
+  small-chart analytic-gradient UV refinement pass, and a finite
   stable-Dirichlet quality gate before accepting the SIREN fit over the
   harmonic target.
 - External paper solver mode: `paper-neural`, using the adapter in the research
@@ -64,11 +65,12 @@ Not production-complete yet:
   constraints yet. UDIM planning and texel-density scaling exist in the native
   core, and `plan`/`unwrap` can request UDIM tile grids.
 - `neural-native` is a native SIREN warm-start fitter against the validated
-  harmonic target with low-frequency Laplacian features, stable-Dirichlet
-  analytic-gradient coordinate refinement, and a stable-Dirichlet acceptance
-  gate. Native paper parity is closer, but not full: the native path still uses
-  a compact native approximation rather than the full LBO/mass-matrix autodiff
-  neural Dirichlet-gradient optimizer from the research repo.
+  harmonic target with low-frequency Laplacian features, reverse-mode
+  stable-Dirichlet training over SIREN weights, analytic-gradient coordinate
+  refinement, and a stable-Dirichlet acceptance gate. Native paper parity is
+  closer, but not full: the native path still uses a compact native
+  approximation rather than the full large-chart LBO/mass-matrix paper
+  optimizer from the research repo.
 - Output writing is OBJ/MTL, embedded-buffer `.gltf`, and binary `.glb`.
 - PLY/STL ingest is not implemented yet.
 - The Amara/Thingi regression assets are not bundled in this repo.
@@ -292,18 +294,15 @@ the basic unwrap/write/validate loop.
      large charts,
    - bandwidth-controlled SIREN with the paper architecture,
    - Adam or equivalent optimizer,
-   - neural-weight stable symmetric Dirichlet loss gradients with smooth
-     determinant extension,
    - injectivity schedule and flip rejection/backtracking,
    - parity tests against the Python adapter on compact charts.
 
    Native paper parity is closer, but not full: `neural-native` now has
-   small-chart Laplacian features, stable Symmetric Dirichlet coordinate
-   refinement with analytic UV gradients, and a stable scoring gate for
-   accepting/rejecting the SIREN fit. The missing piece is optimizing that loss
-   directly through the full LBO-conditioned paper architecture with autodiff or
-   equivalent reverse-mode gradients over neural weights, then matching the
-   Python adapter on compact charts.
+   small-chart Laplacian features, stable Symmetric Dirichlet reverse-mode
+   training through SIREN weights, analytic UV-coordinate refinement, and a
+   stable scoring gate for accepting/rejecting the SIREN fit. The missing piece
+   is scaling that training to the full LBO-conditioned paper architecture and
+   matching the Python adapter on compact charts.
 
 4. Production packing
 

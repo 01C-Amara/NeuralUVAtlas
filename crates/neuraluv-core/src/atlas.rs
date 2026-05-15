@@ -164,7 +164,7 @@ fn assign_neural_native_chart(
         return assign_harmonic_chart(output, chart, island);
     };
     let target_energy = chart_stable_dirichlet_energy(output, chart, &target_uvs);
-    if let Some(neural_uvs) = fit_siren_chart_uvs(output, &target_uvs) {
+    if let Some(neural_uvs) = fit_siren_chart_uvs(output, chart, &target_uvs) {
         let refined_uvs = refine_stable_dirichlet_chart(output, chart, &neural_uvs, &target_uvs)
             .unwrap_or(neural_uvs);
         let neural_energy = chart_stable_dirichlet_energy(output, chart, &refined_uvs);
@@ -584,6 +584,7 @@ fn normalize_chart_uvs(
 
 fn fit_siren_chart_uvs(
     output: &MeshAsset,
+    chart: &Chart,
     target_uvs: &HashMap<usize, Vec2>,
 ) -> Option<HashMap<usize, Vec2>> {
     let samples = normalized_chart_samples(output, target_uvs)?;
@@ -601,6 +602,68 @@ fn fit_siren_chart_uvs(
         model.step(lr, samples.len() as f64);
     }
 
+    let mut best = model_chart_uvs(&model, &samples)?;
+    let mut best_objective =
+        stable_dirichlet_refinement_objective(output, chart, &best, target_uvs)
+            .unwrap_or(f64::INFINITY);
+    let sample_vertices = samples
+        .iter()
+        .map(|sample| sample.vertex)
+        .collect::<Vec<_>>();
+    let mut dirichlet_lr = 2.0e-4;
+
+    for _ in 0..80 {
+        let current = model_chart_uvs(&model, &samples)?;
+        if !chart_uvs_are_valid(output, chart, &current) {
+            dirichlet_lr *= 0.5;
+            if dirichlet_lr < 1.0e-8 {
+                break;
+            }
+            continue;
+        }
+        let Some(uv_gradient) =
+            analytic_uv_refinement_gradient(output, chart, &sample_vertices, &current, target_uvs)
+        else {
+            break;
+        };
+        let uv_gradient = uv_gradient.into_iter().collect::<HashMap<_, _>>();
+        let mut candidate = model.clone();
+        candidate.zero_grads();
+        for sample in &samples {
+            let grad = *uv_gradient.get(&sample.vertex)?;
+            candidate.accumulate_output_grad(&sample.input, [grad.x, grad.y]);
+        }
+        candidate.step(dirichlet_lr, samples.len() as f64);
+
+        let candidate_uvs = model_chart_uvs(&candidate, &samples)?;
+        if !chart_uvs_are_valid(output, chart, &candidate_uvs) {
+            dirichlet_lr *= 0.5;
+            if dirichlet_lr < 1.0e-8 {
+                break;
+            }
+            continue;
+        }
+        let Some(candidate_objective) =
+            stable_dirichlet_refinement_objective(output, chart, &candidate_uvs, target_uvs)
+        else {
+            break;
+        };
+        if candidate_objective <= best_objective {
+            model = candidate;
+            best = candidate_uvs;
+            best_objective = candidate_objective;
+        } else {
+            dirichlet_lr *= 0.5;
+            if dirichlet_lr < 1.0e-8 {
+                break;
+            }
+        }
+    }
+
+    Some(best)
+}
+
+fn model_chart_uvs(model: &TinySiren, samples: &[SirenSample]) -> Option<HashMap<usize, Vec2>> {
     let mut fitted = HashMap::new();
     for sample in samples {
         let [x, y] = model.forward(&sample.input);
@@ -900,6 +963,11 @@ impl TinySiren {
     }
 
     fn accumulate_mse_grad(&mut self, input: &[f64], target: [f64; 2]) {
+        let output = self.forward(input);
+        self.accumulate_output_grad(input, [output[0] - target[0], output[1] - target[1]]);
+    }
+
+    fn accumulate_output_grad(&mut self, input: &[f64], grad_output: [f64; 2]) {
         let mut z = vec![0.0; self.hidden_dim];
         let mut hidden = vec![0.0; self.hidden_dim];
         for h in 0..self.hidden_dim {
@@ -911,17 +979,9 @@ impl TinySiren {
             hidden[h] = (self.omega * value).sin();
         }
 
-        let mut output = [0.0; 2];
-        for o in 0..self.output_dim {
-            output[o] = self.b2[o];
-            for (h, &activation) in hidden.iter().enumerate().take(self.hidden_dim) {
-                output[o] += self.w2[o * self.hidden_dim + h] * activation;
-            }
-        }
-
         let mut grad_hidden = vec![0.0; self.hidden_dim];
         for o in 0..self.output_dim {
-            let grad_out = output[o] - target[o];
+            let grad_out = grad_output[o];
             self.gb2[o] += grad_out;
             for (h, &activation) in hidden.iter().enumerate().take(self.hidden_dim) {
                 self.gw2[o * self.hidden_dim + h] += grad_out * activation;
@@ -1620,5 +1680,33 @@ mod tests {
         let grad = analytic.get(&3).unwrap();
         let tolerance = 1.0e-3 * numeric_x.abs().max(1.0);
         assert!((grad.x - numeric_x).abs() <= tolerance);
+    }
+
+    #[test]
+    fn siren_output_gradient_matches_mse_reverse_mode() {
+        let input = vec![0.25, -0.5, 0.75, 1.0];
+        let target = [0.1, -0.2];
+        let mut mse_model = TinySiren::new(input.len(), 8, 2, 15.0, 42);
+        let mut output_grad_model = mse_model.clone();
+        let output = output_grad_model.forward(&input);
+
+        mse_model.zero_grads();
+        mse_model.accumulate_mse_grad(&input, target);
+        output_grad_model.zero_grads();
+        output_grad_model
+            .accumulate_output_grad(&input, [output[0] - target[0], output[1] - target[1]]);
+
+        for (a, b) in mse_model.gw1.iter().zip(output_grad_model.gw1.iter()) {
+            assert!((a - b).abs() < 1.0e-12);
+        }
+        for (a, b) in mse_model.gb1.iter().zip(output_grad_model.gb1.iter()) {
+            assert!((a - b).abs() < 1.0e-12);
+        }
+        for (a, b) in mse_model.gw2.iter().zip(output_grad_model.gw2.iter()) {
+            assert!((a - b).abs() < 1.0e-12);
+        }
+        for (a, b) in mse_model.gb2.iter().zip(output_grad_model.gb2.iter()) {
+            assert!((a - b).abs() < 1.0e-12);
+        }
     }
 }
