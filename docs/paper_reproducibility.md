@@ -140,7 +140,7 @@ corresponding scripts; generated outputs are not committed by default. Rust
 atlas reports are emitted as JSON from `neuraluv-cli --json` or with
 `--report PATH`.
 
-For CVPR review, the minimal reproducibility path in this repository is: Rust
+For paper review, the minimal reproducibility path in this repository is: Rust
 tests and fixture smokes from the root README, PyTorch script help/syntax checks,
 and the Rust-to-PyTorch adapter smoke. Longer runs reproduce the extended
 benchmarks when the external datasets and baseline solvers are available.
