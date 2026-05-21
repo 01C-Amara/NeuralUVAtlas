@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["cuda"]
+cuda = ["neuraluv-core/cuda"]
+
 [lib]
 name = "neuraluv_ffi"
 crate-type = ["cdylib", "staticlib", "rlib"]

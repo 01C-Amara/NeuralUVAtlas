@@ -1,7 +1,10 @@
 use neuraluv_core::{
-    load_obj, repair_asset, ProductionConfig, ProductionPipeline, RepairOptions, TopologyValidator,
+    build_packed_atlas_with_options_and_report, load_obj, repair_asset, AtlasBuildOptions,
+    AtlasSolverBackend, ProductionConfig, ProductionPipeline, RepairOptions, TopologyValidator,
     UvMetrics,
 };
+use std::path::PathBuf;
+use std::process::Command;
 
 #[test]
 fn non_manifold_fragment_routes_to_full_fallback() {
@@ -126,4 +129,91 @@ fn udim_planning_flattens_tiles_into_output_atlas_space() {
         .islands
         .iter()
         .any(|island| island.offset.x >= 0.018 || island.offset.y >= 0.018));
+}
+
+#[test]
+fn native_paper_solver_matches_python_adapter_validity_when_available() {
+    let Ok(adapter) = std::env::var("NEURALUV_PAPER_ADAPTER") else {
+        eprintln!("set NEURALUV_PAPER_ADAPTER to run Python paper parity check");
+        return;
+    };
+    let adapter_path = resolve_workspace_relative_path(&adapter);
+    let input_path = "../../fixtures/simple_quad.obj";
+    let python_output = std::env::temp_dir().join("neuraluv_python_paper_parity.obj");
+    let status = Command::new("python3")
+        .arg(adapter_path)
+        .args([
+            "--input",
+            input_path,
+            "--output",
+            python_output.to_str().expect("utf8 temp path"),
+            "--iterations",
+            "80",
+            "--spectral-k",
+            "16",
+            "--omega0",
+            "15",
+            "--device",
+            "cpu",
+        ])
+        .status()
+        .expect("run Python paper adapter");
+    assert!(status.success(), "Python paper adapter failed");
+
+    let python_asset = load_obj(python_output.to_str().expect("utf8 temp path")).unwrap();
+    let python_metrics = UvMetrics::evaluate_loop_uvs(
+        &python_asset.face_texcoords,
+        &python_asset.texcoords,
+        1.0e-12,
+    );
+    assert!(python_metrics.is_locally_valid());
+
+    let previous_native_iters = std::env::var_os("NEURALUV_PAPER_NATIVE_ITERS");
+    std::env::set_var("NEURALUV_PAPER_NATIVE_ITERS", "80");
+    let asset = load_obj(input_path).unwrap();
+    let pipeline = ProductionPipeline::new(ProductionConfig {
+        min_chart_faces: 1,
+        allow_fallback: true,
+        ..ProductionConfig::default()
+    });
+    let plan = pipeline.plan_mesh_with_pack(&asset.mesh);
+    let (native_asset, report) = build_packed_atlas_with_options_and_report(
+        &asset,
+        &plan.charts,
+        &plan.pack,
+        AtlasBuildOptions {
+            solver: AtlasSolverBackend::NeuralNative,
+        },
+    );
+    let native_metrics = UvMetrics::evaluate_loop_uvs(
+        &native_asset.face_texcoords,
+        &native_asset.texcoords,
+        1.0e-12,
+    );
+    if let Some(value) = previous_native_iters {
+        std::env::set_var("NEURALUV_PAPER_NATIVE_ITERS", value);
+    } else {
+        std::env::remove_var("NEURALUV_PAPER_NATIVE_ITERS");
+    }
+
+    assert_eq!(report.solver, AtlasSolverBackend::NeuralNative);
+    assert_eq!(native_metrics.face_count, python_metrics.face_count);
+    assert!(native_metrics.is_locally_valid());
+}
+
+fn resolve_workspace_relative_path(path: &str) -> PathBuf {
+    let path = PathBuf::from(path);
+    if path.is_absolute() || path.exists() {
+        return path;
+    }
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let Some(workspace_root) = manifest_dir.parent().and_then(|path| path.parent()) else {
+        return path;
+    };
+    let candidate = workspace_root.join(&path);
+    if candidate.exists() {
+        candidate
+    } else {
+        path
+    }
 }

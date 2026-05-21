@@ -1,1 +1,4 @@
 /target/
+docs/assets/
+**/__pycache__/
+*.pyc

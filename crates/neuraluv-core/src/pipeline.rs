@@ -1,7 +1,7 @@
 use crate::{
     chart::{Chart, ChartKind},
-    mesh::{Face, Mesh},
-    pack::{Island, MaxRectsPacker, PackingOptions, UdimOptions},
+    mesh::{Face, Mesh, Vec3},
+    pack::{Island, MaxRectsPacker, PackingOptions, ShelfPacker, UdimOptions},
     report::{PipelineReport, StageReport, StageStatus},
     topology::{connected_face_components, TopologyValidator},
 };
@@ -241,13 +241,31 @@ impl ProductionPipeline {
             fallback_faces,
         };
 
-        let islands = charts
+        let raw_islands = charts
             .iter()
             .map(|chart| {
                 let side = (chart.face_count().max(1) as f64).sqrt() / 100.0;
                 Island::new(chart.id, side, side)
             })
             .collect::<Vec<_>>();
+        let atlas_area = self.config.atlas_width
+            * self.config.atlas_height
+            * self.config.udim_tiles_u.max(1) as f64
+            * self.config.udim_tiles_v.max(1) as f64;
+        let (islands, effective_padding, pack_scale) =
+            scale_islands_to_capacity(&raw_islands, self.config.padding, atlas_area, 0.72);
+        if pack_scale < 0.999 || (effective_padding - self.config.padding).abs() > f64::EPSILON {
+            report = report.with_stage(
+                StageReport::new("pack_scaling", StageStatus::Ok).with_note(format!(
+                    "islands={}, scale={:.6}, padding={:.8}->{:.8}",
+                    islands.len(),
+                    pack_scale,
+                    self.config.padding,
+                    effective_padding
+                )),
+            );
+        }
+        let use_linear_pack = islands.len() > 50_000;
         let pack = if self.config.udim_tiles_u > 1 || self.config.udim_tiles_v > 1 {
             let udim_pack = MaxRectsPacker::pack_udim(
                 &islands,
@@ -256,7 +274,7 @@ impl ProductionPipeline {
                     tiles_v: self.config.udim_tiles_v,
                     tile_width: self.config.atlas_width,
                     tile_height: self.config.atlas_height,
-                    padding: self.config.padding,
+                    padding: effective_padding,
                     allow_rotate_90: self.config.allow_rotate_90,
                 },
             );
@@ -275,13 +293,27 @@ impl ProductionPipeline {
                 self.config.udim_tiles_u,
                 self.config.udim_tiles_v,
             )
+        } else if use_linear_pack {
+            report = report.with_stage(
+                StageReport::new("pack_strategy", StageStatus::Ok)
+                    .with_note("strategy=shelf-linear-high-count"),
+            );
+            ShelfPacker::pack(
+                &islands,
+                PackingOptions {
+                    atlas_width: self.config.atlas_width,
+                    atlas_height: self.config.atlas_height,
+                    padding: effective_padding,
+                    allow_rotate_90: self.config.allow_rotate_90,
+                },
+            )
         } else {
             MaxRectsPacker::pack(
                 &islands,
                 PackingOptions {
                     atlas_width: self.config.atlas_width,
                     atlas_height: self.config.atlas_height,
-                    padding: self.config.padding,
+                    padding: effective_padding,
                     allow_rotate_90: self.config.allow_rotate_90,
                 },
             )
@@ -289,7 +321,7 @@ impl ProductionPipeline {
 
         report.coverage_ratio = coverage.coverage_ratio();
         report.atlas_occupancy = pack.occupancy;
-        let pack_validation = pack.validate();
+        let pack_validation = pack.validate_with_source_islands(&islands);
         report = report.with_stage(
             StageReport::new(
                 "pack",
@@ -325,6 +357,49 @@ impl ProductionPipeline {
     }
 }
 
+fn scale_islands_to_capacity(
+    islands: &[Island],
+    padding: f64,
+    atlas_area: f64,
+    target_occupancy: f64,
+) -> (Vec<Island>, f64, f64) {
+    if islands.is_empty() || atlas_area <= 0.0 || !atlas_area.is_finite() {
+        return (islands.to_vec(), padding, 1.0);
+    }
+
+    let padded_area = islands
+        .iter()
+        .map(|island| {
+            let width = island.width + 2.0 * padding.max(0.0);
+            let height = island.height + 2.0 * padding.max(0.0);
+            width.max(0.0) * height.max(0.0)
+        })
+        .sum::<f64>();
+    let target_area = atlas_area * target_occupancy.clamp(0.01, 0.95);
+    if padded_area <= target_area || padded_area <= 0.0 || !padded_area.is_finite() {
+        return (islands.to_vec(), padding, 1.0);
+    }
+
+    let scale = (target_area / padded_area).sqrt().clamp(1.0e-6, 1.0);
+    let scaled = islands
+        .iter()
+        .cloned()
+        .map(|mut island| {
+            island.width *= scale;
+            island.height *= scale;
+            island.area *= scale * scale;
+            if let Some(outline) = island.outline.as_mut() {
+                for point in outline {
+                    point.x *= scale;
+                    point.y *= scale;
+                }
+            }
+            island
+        })
+        .collect::<Vec<_>>();
+    (scaled, padding.max(0.0) * scale, scale)
+}
+
 fn component_boundary_edges(mesh: &Mesh, faces: &[usize]) -> usize {
     let mut edge_counts = std::collections::HashMap::<(usize, usize), usize>::new();
     for &face_index in faces {
@@ -341,16 +416,93 @@ fn component_boundary_edges(mesh: &Mesh, faces: &[usize]) -> usize {
 }
 
 fn choose_closed_component_seam_face(mesh: &Mesh, faces: &[usize]) -> Option<usize> {
+    let face_set = faces
+        .iter()
+        .copied()
+        .collect::<std::collections::HashSet<_>>();
+    let mut edge_faces = std::collections::HashMap::<(usize, usize), Vec<usize>>::new();
+    for &face_index in faces {
+        let Some(face) = mesh.faces.get(face_index).copied() else {
+            continue;
+        };
+        let [a, b, c] = face.0;
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            let edge = if u <= v { (u, v) } else { (v, u) };
+            edge_faces.entry(edge).or_default().push(face_index);
+        }
+    }
+    let min_area2 = faces
+        .iter()
+        .copied()
+        .filter_map(|face_index| face_area2(mesh, *mesh.faces.get(face_index)?))
+        .filter(|area2| area2.is_finite() && *area2 > 1.0e-12)
+        .fold(f64::INFINITY, f64::min);
+
     faces
         .iter()
         .copied()
         .filter_map(|face_index| {
             let face = *mesh.faces.get(face_index)?;
-            let area2 = face_area2(mesh, face)?;
-            area2.is_finite().then_some((face_index, area2))
+            let score = seam_face_score(mesh, &face_set, &edge_faces, face_index, face, min_area2)?;
+            score.is_finite().then_some((face_index, score))
         })
-        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        .max_by(|a, b| {
+            a.1.partial_cmp(&b.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.0.cmp(&a.0))
+        })
         .map(|(face_index, _)| face_index)
+}
+
+fn seam_face_score(
+    mesh: &Mesh,
+    face_set: &std::collections::HashSet<usize>,
+    edge_faces: &std::collections::HashMap<(usize, usize), Vec<usize>>,
+    face_index: usize,
+    face: Face,
+    min_area2: f64,
+) -> Option<f64> {
+    let normal = face_unit_normal(mesh, face)?;
+    let area2 = face_area2(mesh, face)?;
+    if area2 <= 1.0e-12 || !area2.is_finite() {
+        return None;
+    }
+
+    let [a, b, c] = face.0;
+    let mut dihedral_sum = 0.0;
+    let mut dihedral_count = 0;
+    for (u, v) in [(a, b), (b, c), (c, a)] {
+        let edge = if u <= v { (u, v) } else { (v, u) };
+        let Some(adjacent) = edge_faces.get(&edge) else {
+            continue;
+        };
+        for &other_index in adjacent {
+            if other_index == face_index || !face_set.contains(&other_index) {
+                continue;
+            }
+            let Some(other_face) = mesh.faces.get(other_index).copied() else {
+                continue;
+            };
+            if let Some(other_normal) = face_unit_normal(mesh, other_face) {
+                let cos = dot(normal, other_normal).clamp(-1.0, 1.0);
+                dihedral_sum += cos.acos();
+                dihedral_count += 1;
+            }
+        }
+    }
+
+    let curvature = if dihedral_count > 0 {
+        dihedral_sum / dihedral_count as f64
+    } else {
+        0.0
+    };
+    let area_preference = if min_area2.is_finite() && min_area2 > 0.0 {
+        (min_area2 / area2).sqrt().clamp(0.0, 4.0)
+    } else {
+        1.0
+    };
+
+    Some(curvature + 0.15 * area_preference)
 }
 
 fn face_area2(mesh: &Mesh, face: Face) -> Option<f64> {
@@ -359,4 +511,104 @@ fn face_area2(mesh: &Mesh, face: Face) -> Option<f64> {
     let pb = *mesh.vertices.get(b)?;
     let pc = *mesh.vertices.get(c)?;
     Some(pb.sub(pa).cross(pc.sub(pa)).norm_squared().sqrt())
+}
+
+fn face_unit_normal(mesh: &Mesh, face: Face) -> Option<Vec3> {
+    let [a, b, c] = face.0;
+    let pa = *mesh.vertices.get(a)?;
+    let pb = *mesh.vertices.get(b)?;
+    let pc = *mesh.vertices.get(c)?;
+    normalize(pb.sub(pa).cross(pc.sub(pa)))
+}
+
+fn normalize(v: Vec3) -> Option<Vec3> {
+    let norm = v.norm_squared().sqrt();
+    (norm > 1.0e-12).then_some(Vec3 {
+        x: v.x / norm,
+        y: v.y / norm,
+        z: v.z / norm,
+    })
+}
+
+fn dot(a: Vec3, b: Vec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adaptive_pack_scaling_reduces_islands_and_padding_to_fit_capacity() {
+        let islands = (0..10_000)
+            .map(|id| Island::new(id, 0.01, 0.01))
+            .collect::<Vec<_>>();
+
+        let (scaled, padding, scale) = scale_islands_to_capacity(&islands, 0.002, 1.0, 0.72);
+        let padded_area = scaled
+            .iter()
+            .map(|island| {
+                let width = island.width + 2.0 * padding;
+                let height = island.height + 2.0 * padding;
+                width * height
+            })
+            .sum::<f64>();
+
+        assert!(scale < 1.0);
+        assert!(padding < 0.002);
+        assert!(padded_area <= 0.720001);
+    }
+
+    #[test]
+    fn adaptive_pack_scaling_preserves_islands_when_capacity_is_sufficient() {
+        let islands = vec![Island::new(0, 0.1, 0.1), Island::new(1, 0.1, 0.1)];
+
+        let (scaled, padding, scale) = scale_islands_to_capacity(&islands, 0.002, 1.0, 0.72);
+
+        assert_eq!(scale, 1.0);
+        assert_eq!(padding, 0.002);
+        assert_eq!(scaled, islands);
+    }
+
+    #[test]
+    fn seam_score_prefers_sharp_dihedral_over_smaller_flat_face() {
+        let mesh = Mesh::new(
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(2.0, 0.0, 0.0),
+                Vec3::new(0.0, 2.0, 0.0),
+                Vec3::new(2.0, 0.0, 2.0),
+            ],
+            vec![
+                Face([0, 1, 2]),
+                Face([1, 3, 2]),
+                Face([4, 5, 6]),
+                Face([5, 7, 6]),
+            ],
+        );
+        let faces = vec![0, 1, 2, 3];
+        let face_set = faces
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>();
+        let mut edge_faces = std::collections::HashMap::<(usize, usize), Vec<usize>>::new();
+        for &face_index in &faces {
+            let [a, b, c] = mesh.faces[face_index].0;
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                let edge = if u <= v { (u, v) } else { (v, u) };
+                edge_faces.entry(edge).or_default().push(face_index);
+            }
+        }
+
+        let flat_score =
+            seam_face_score(&mesh, &face_set, &edge_faces, 0, mesh.faces[0], 1.0).unwrap();
+        let sharp_score =
+            seam_face_score(&mesh, &face_set, &edge_faces, 2, mesh.faces[2], 1.0).unwrap();
+
+        assert!(sharp_score > flat_score);
+    }
 }

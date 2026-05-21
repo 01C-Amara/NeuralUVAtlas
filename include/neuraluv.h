@@ -28,6 +28,8 @@ char *neuraluv_repair_file_json(const char *input_path, const char *output_path)
  *   planar
  *   neural-native
  *   native-neural
+ *   paper-native
+ *   native-paper
  *   per-face
  *   fallback
  *

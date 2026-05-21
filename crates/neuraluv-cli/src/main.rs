@@ -28,12 +28,12 @@ fn main() {
 }
 
 fn print_help() {
-    println!("neuraluv production CLI");
+    println!("neuraluv atlas CLI");
     println!();
     println!("Commands:");
     println!("  help           Show this message");
     println!("  validate-demo  Run topology validation on a built-in square mesh");
-    println!("  plan-demo      Run the production planning skeleton on a built-in mesh");
+    println!("  plan-demo      Run atlas planning on a built-in mesh");
     println!("  validate MESH [--json] [--report PATH] [--strict]");
     println!("                 Validate an OBJ, GLTF, or GLB mesh");
     println!("  plan MESH [--min-chart-faces N] [--atlas-width F] [--atlas-height F]");
@@ -47,14 +47,16 @@ fn print_help() {
     println!("  export-glb MESH OUT.glb");
     println!("                 Export binary GLB with loop-expanded UVs");
     println!("  repair MESH OUT.obj [--json] [--report PATH]");
-    println!("                 Repair exact duplicates, invalid faces, degenerates, and unreferenced vertices");
     println!(
-        "  unwrap MESH --out OUT.obj [--solver auto|classic|neural-native|per-face|paper-neural]"
+        "                 Repair duplicate/near-duplicate vertices, invalid faces, degenerates, and unreferenced vertices"
+    );
+    println!(
+        "  unwrap MESH --out OUT.obj [--solver paper-native|auto|classic|neural-native|per-face|paper-neural]"
     );
     println!("           [--udim-tiles-u N] [--udim-tiles-v N] [--repair]");
     println!("           [--paper-runner PATH] [--external-arg VALUE] [--json] [--report PATH] [--strict]");
     println!(
-        "                 Run planning/packing, write OBJ/MTL output, and validate generated UVs"
+        "                 Run planning/packing, write OBJ/MTL output, and validate generated UVs; default solver is paper-native"
     );
 }
 
@@ -590,7 +592,7 @@ fn parse_unwrap_args(args: &[String]) -> Result<(ProductionConfig, String, Unwra
     let mut config = ProductionConfig::default();
     let mut output_obj = None;
     let mut options = UnwrapOptions::default();
-    let mut solver_name = "auto".to_string();
+    let mut solver_name = "paper-native".to_string();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -759,11 +761,13 @@ fn parse_native_solver(value: &str) -> Result<AtlasSolverBackend, String> {
     match value {
         "auto" => Ok(AtlasSolverBackend::Auto),
         "classic" | "classic-planar" | "planar" => Ok(AtlasSolverBackend::ClassicPlanar),
-        "neural-native" | "native-neural" => Ok(AtlasSolverBackend::NeuralNative),
+        "neural-native" | "native-neural" | "paper-native" | "native-paper" => {
+            Ok(AtlasSolverBackend::NeuralNative)
+        }
         "per-face" | "fallback" => Ok(AtlasSolverBackend::PerFace),
         "paper-neural" | "neural" | "external" => Ok(AtlasSolverBackend::Auto),
         other => Err(format!(
-            "unknown solver '{other}' (expected auto, classic, neural-native, per-face, or paper-neural)"
+            "unknown solver '{other}' (expected auto, classic, neural-native, paper-native, per-face, or paper-neural)"
         )),
     }
 }
@@ -780,7 +784,9 @@ impl Default for UnwrapOptions {
     fn default() -> Self {
         Self {
             output: OutputOptions::default(),
-            atlas: AtlasBuildOptions::default(),
+            atlas: AtlasBuildOptions {
+                solver: AtlasSolverBackend::NeuralNative,
+            },
             external_solver: None,
             repair: false,
         }

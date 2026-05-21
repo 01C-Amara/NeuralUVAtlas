@@ -177,10 +177,12 @@ fn parse_solver(value: &str) -> Result<AtlasSolverBackend, String> {
     match value {
         "auto" => Ok(AtlasSolverBackend::Auto),
         "classic" | "classic-planar" | "planar" => Ok(AtlasSolverBackend::ClassicPlanar),
-        "neural-native" | "native-neural" => Ok(AtlasSolverBackend::NeuralNative),
+        "neural-native" | "native-neural" | "paper-native" | "native-paper" => {
+            Ok(AtlasSolverBackend::NeuralNative)
+        }
         "per-face" | "fallback" => Ok(AtlasSolverBackend::PerFace),
         other => Err(format!(
-            "unsupported FFI solver '{other}' (expected auto, classic, neural-native, or per-face)"
+            "unsupported FFI solver '{other}' (expected auto, classic, neural-native, paper-native, or per-face)"
         )),
     }
 }

@@ -5,5 +5,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["cuda"]
+cuda = ["dfdx/cuda"]
+
 [dependencies]
+dfdx = "0.13"
 gltf = { version = "1", features = ["import"] }

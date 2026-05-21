@@ -8,6 +8,32 @@ use crate::{
     uv::signed_area2,
 };
 
+const PAPER_NATIVE_INPUT_DIM: usize = 19;
+const PAPER_NATIVE_HIDDEN_DIM: usize = 256;
+const PAPER_NATIVE_SPECTRAL_RANK: usize = 16;
+const PAPER_NATIVE_OMEGA0: f64 = 15.0;
+const PAPER_NATIVE_ITERS: usize = 5_000;
+const PAPER_NATIVE_WARMUP_ITERS: usize = 200;
+const PAPER_NATIVE_MAX_AUTODIFF_VERTICES: usize = 512;
+const PAPER_NATIVE_MAX_AUTODIFF_FACES: usize = 1_024;
+const PAPER_NATIVE_DEFAULT_OPTIMIZE_FACE_LIMIT: usize = 128;
+const PAPER_NATIVE_DEFAULT_OPTIMIZE_CHART_LIMIT: usize = 4;
+const PAPER_NATIVE_SKIP_ENERGY: f64 = 25.0;
+const AUTO_DEFAULT_HARMONIC_FACE_LIMIT: usize = 512;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaperNativeDevicePreference {
+    Auto,
+    Cpu,
+    Cuda,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaperNativeFitDevice {
+    Cpu,
+    Cuda,
+}
+
 pub fn build_packed_fallback_atlas(
     input: &MeshAsset,
     charts: &[Chart],
@@ -57,6 +83,10 @@ pub struct AtlasBuildOptions {
 pub struct AtlasBuildReport {
     pub solver: AtlasSolverBackend,
     pub projected_charts: usize,
+    pub neural_optimized_charts: usize,
+    pub paper_native_cuda_charts: usize,
+    pub paper_native_cpu_charts: usize,
+    pub neural_target_fallback_charts: usize,
     pub per_face_fallback_charts: usize,
     pub projection_failed_charts: usize,
     pub skipped_charts: usize,
@@ -70,6 +100,10 @@ impl AtlasBuildReport {
                 "{{",
                 "\"solver\":\"{}\",",
                 "\"projected_charts\":{},",
+                "\"neural_optimized_charts\":{},",
+                "\"paper_native_cuda_charts\":{},",
+                "\"paper_native_cpu_charts\":{},",
+                "\"neural_target_fallback_charts\":{},",
                 "\"per_face_fallback_charts\":{},",
                 "\"projection_failed_charts\":{},",
                 "\"skipped_charts\":{},",
@@ -78,6 +112,10 @@ impl AtlasBuildReport {
             ),
             self.solver.as_str(),
             self.projected_charts,
+            self.neural_optimized_charts,
+            self.paper_native_cuda_charts,
+            self.paper_native_cpu_charts,
+            self.neural_target_fallback_charts,
             self.per_face_fallback_charts,
             self.projection_failed_charts,
             self.skipped_charts,
@@ -113,10 +151,23 @@ pub fn build_packed_atlas_with_options_and_report(
         .iter()
         .map(|island| (island.id, island))
         .collect::<HashMap<_, _>>();
+    let neural_schedule = (options.solver == AtlasSolverBackend::NeuralNative)
+        .then(|| build_neural_chart_schedule(&output, charts, &packed_by_id))
+        .unwrap_or_default();
 
     for chart in charts {
-        let Some(island) = packed_by_id.get(&chart.id).copied() else {
-            report.skipped_charts += 1;
+        let fallback_island;
+        let island = if let Some(island) = packed_by_id.get(&chart.id).copied() {
+            island
+        } else {
+            // Packing can reject an island, but strict atlas export should still
+            // write local UVs for every face. Use a deterministic last-resort
+            // per-face layout over the atlas domain rather than leaving holes.
+            fallback_island = fallback_island_for_unpacked_chart(chart.id, pack);
+            report.projection_failed_charts += 1;
+            let written_faces = assign_per_face_cells(&mut output, chart, &fallback_island);
+            report.per_face_fallback_charts += 1;
+            report.written_faces += written_faces;
             continue;
         };
         let should_project = match options.solver {
@@ -128,8 +179,32 @@ pub fn build_packed_atlas_with_options_and_report(
         let projected = should_project
             && match options.solver {
                 AtlasSolverBackend::NeuralNative => {
-                    assign_neural_native_chart(&mut output, chart, island)
+                    match assign_neural_native_chart(
+                        &mut output,
+                        chart,
+                        island,
+                        neural_schedule.get(&chart.id),
+                    ) {
+                        NeuralChartAssignment::NeuralOptimized(device) => {
+                            report.neural_optimized_charts += 1;
+                            match device {
+                                PaperNativeFitDevice::Cuda => {
+                                    report.paper_native_cuda_charts += 1;
+                                }
+                                PaperNativeFitDevice::Cpu => {
+                                    report.paper_native_cpu_charts += 1;
+                                }
+                            }
+                            true
+                        }
+                        NeuralChartAssignment::TargetFallback => {
+                            report.neural_target_fallback_charts += 1;
+                            true
+                        }
+                        NeuralChartAssignment::Failed => false,
+                    }
                 }
+                AtlasSolverBackend::Auto => assign_auto_chart(&mut output, chart, island),
                 _ => assign_harmonic_chart(&mut output, chart, island),
             };
         if projected {
@@ -148,6 +223,23 @@ pub fn build_packed_atlas_with_options_and_report(
     (output, report)
 }
 
+fn fallback_island_for_unpacked_chart(chart_id: usize, pack: &AtlasPack) -> PackedIsland {
+    PackedIsland {
+        id: chart_id,
+        offset: Vec2::new(0.0, 0.0),
+        size: Vec2::new(pack.atlas_width.max(1.0e-6), pack.atlas_height.max(1.0e-6)),
+        rotated: false,
+    }
+}
+
+fn assign_auto_chart(output: &mut MeshAsset, chart: &Chart, island: &PackedIsland) -> bool {
+    if chart.face_indices.len() > auto_harmonic_face_limit() {
+        return assign_projected_chart(output, chart, island)
+            || assign_harmonic_chart(output, chart, island);
+    }
+    assign_harmonic_chart(output, chart, island)
+}
+
 fn assign_harmonic_chart(output: &mut MeshAsset, chart: &Chart, island: &PackedIsland) -> bool {
     if let Some(chart_uvs) = harmonic_chart_uvs(output, chart, island) {
         return write_shared_chart_uvs(output, chart, &chart_uvs);
@@ -155,28 +247,157 @@ fn assign_harmonic_chart(output: &mut MeshAsset, chart: &Chart, island: &PackedI
     assign_projected_chart(output, chart, island)
 }
 
-fn assign_neural_native_chart(
-    output: &mut MeshAsset,
-    chart: &Chart,
-    island: &PackedIsland,
-) -> bool {
-    let Some(target_uvs) = harmonic_chart_uvs(output, chart, island) else {
-        return assign_harmonic_chart(output, chart, island);
+#[derive(Debug, Clone)]
+struct ScheduledNeuralChart {
+    target_uvs: HashMap<usize, Vec2>,
+    neural_uvs: Option<(HashMap<usize, Vec2>, PaperNativeFitDevice)>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct NeuralChartCandidate {
+    chart_index: usize,
+    chart_id: usize,
+    face_count: usize,
+    score: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NeuralChartAssignment {
+    NeuralOptimized(PaperNativeFitDevice),
+    TargetFallback,
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+struct PaperSirenFit {
+    uvs: HashMap<usize, Vec2>,
+    device: PaperNativeFitDevice,
+}
+
+fn build_neural_chart_schedule(
+    output: &MeshAsset,
+    charts: &[Chart],
+    packed_by_id: &HashMap<usize, &PackedIsland>,
+) -> HashMap<usize, ScheduledNeuralChart> {
+    let mut schedule = HashMap::<usize, ScheduledNeuralChart>::new();
+    let mut candidates = Vec::<NeuralChartCandidate>::new();
+
+    for (chart_index, chart) in charts.iter().enumerate() {
+        if matches!(chart.kind, ChartKind::PerFaceFallback) {
+            continue;
+        }
+        if !paper_native_exhaustive()
+            && chart.face_indices.len() > paper_native_optimization_face_limit()
+        {
+            continue;
+        }
+        let Some(island) = packed_by_id.get(&chart.id).copied() else {
+            continue;
+        };
+        let Some(target_uvs) = harmonic_chart_uvs(output, chart, island) else {
+            continue;
+        };
+        let target_energy = chart_stable_dirichlet_energy(output, chart, &target_uvs);
+        if paper_native_should_consider_chart(chart, target_energy) {
+            candidates.push(NeuralChartCandidate {
+                chart_index,
+                chart_id: chart.id,
+                face_count: chart.face_indices.len(),
+                score: paper_native_candidate_score(chart, target_energy),
+            });
+        }
+        schedule.insert(
+            chart.id,
+            ScheduledNeuralChart {
+                target_uvs,
+                neural_uvs: None,
+            },
+        );
+    }
+
+    candidates.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.face_count.cmp(&b.face_count))
+            .then_with(|| a.chart_id.cmp(&b.chart_id))
+    });
+
+    let max_jobs = if paper_native_exhaustive() {
+        candidates.len()
+    } else {
+        paper_native_optimization_chart_limit().min(candidates.len())
     };
-    let target_energy = chart_stable_dirichlet_energy(output, chart, &target_uvs);
-    if let Some(neural_uvs) = fit_siren_chart_uvs(output, chart, &target_uvs) {
-        let refined_uvs = refine_stable_dirichlet_chart(output, chart, &neural_uvs, &target_uvs)
-            .unwrap_or(neural_uvs);
+    for candidate in candidates.into_iter().take(max_jobs) {
+        let chart = &charts[candidate.chart_index];
+        let Some(entry) = schedule.get_mut(&candidate.chart_id) else {
+            continue;
+        };
+        let target_energy = chart_stable_dirichlet_energy(output, chart, &entry.target_uvs);
+        let Some(neural_fit) = fit_siren_chart_uvs(output, chart, &entry.target_uvs) else {
+            continue;
+        };
+        let refined_uvs =
+            refine_stable_dirichlet_chart(output, chart, &neural_fit.uvs, &entry.target_uvs)
+                .unwrap_or(neural_fit.uvs);
         let neural_energy = chart_stable_dirichlet_energy(output, chart, &refined_uvs);
         let quality_ok = match (target_energy, neural_energy) {
             (Some(target), Some(neural)) => neural <= target * 1.05,
             _ => true,
         };
         if quality_ok && chart_uvs_are_valid(output, chart, &refined_uvs) {
-            return write_shared_chart_uvs(output, chart, &refined_uvs);
+            entry.neural_uvs = Some((refined_uvs, neural_fit.device));
         }
     }
-    write_shared_chart_uvs(output, chart, &target_uvs)
+
+    schedule
+}
+
+fn assign_neural_native_chart(
+    output: &mut MeshAsset,
+    chart: &Chart,
+    island: &PackedIsland,
+    scheduled: Option<&ScheduledNeuralChart>,
+) -> NeuralChartAssignment {
+    if let Some(scheduled) = scheduled {
+        if let Some((neural_uvs, device)) = &scheduled.neural_uvs {
+            if chart_uvs_are_valid(output, chart, neural_uvs) {
+                if write_shared_chart_uvs(output, chart, neural_uvs) {
+                    return NeuralChartAssignment::NeuralOptimized(*device);
+                }
+                return NeuralChartAssignment::Failed;
+            }
+        }
+        if chart_uvs_are_valid(output, chart, &scheduled.target_uvs) {
+            if write_shared_chart_uvs(output, chart, &scheduled.target_uvs) {
+                return NeuralChartAssignment::TargetFallback;
+            }
+            return NeuralChartAssignment::Failed;
+        }
+    }
+
+    if !paper_native_exhaustive()
+        && chart.face_indices.len() > paper_native_optimization_face_limit()
+    {
+        if assign_projected_chart(output, chart, island)
+            || assign_harmonic_chart(output, chart, island)
+        {
+            return NeuralChartAssignment::TargetFallback;
+        }
+        return NeuralChartAssignment::Failed;
+    }
+
+    let Some(target_uvs) = harmonic_chart_uvs(output, chart, island) else {
+        if assign_harmonic_chart(output, chart, island) {
+            return NeuralChartAssignment::TargetFallback;
+        }
+        return NeuralChartAssignment::Failed;
+    };
+    if write_shared_chart_uvs(output, chart, &target_uvs) {
+        NeuralChartAssignment::TargetFallback
+    } else {
+        NeuralChartAssignment::Failed
+    }
 }
 
 fn harmonic_chart_uvs(
@@ -586,87 +807,908 @@ fn fit_siren_chart_uvs(
     output: &MeshAsset,
     chart: &Chart,
     target_uvs: &HashMap<usize, Vec2>,
-) -> Option<HashMap<usize, Vec2>> {
-    let samples = normalized_chart_samples(output, target_uvs)?;
-    if samples.len() < 3 {
-        return None;
-    }
-    let input_dim = samples.first()?.input.len();
-    let mut model = TinySiren::new(input_dim, 32, 2, 15.0, samples.len() as u64);
-    let lr = 1.0e-3;
-    for _ in 0..700 {
-        model.zero_grads();
-        for sample in &samples {
-            model.accumulate_mse_grad(&sample.input, [sample.target.x, sample.target.y]);
-        }
-        model.step(lr, samples.len() as f64);
-    }
-
-    let mut best = model_chart_uvs(&model, &samples)?;
-    let mut best_objective =
-        stable_dirichlet_refinement_objective(output, chart, &best, target_uvs)
-            .unwrap_or(f64::INFINITY);
-    let sample_vertices = samples
-        .iter()
-        .map(|sample| sample.vertex)
-        .collect::<Vec<_>>();
-    let mut dirichlet_lr = 2.0e-4;
-
-    for _ in 0..80 {
-        let current = model_chart_uvs(&model, &samples)?;
-        if !chart_uvs_are_valid(output, chart, &current) {
-            dirichlet_lr *= 0.5;
-            if dirichlet_lr < 1.0e-8 {
-                break;
-            }
-            continue;
-        }
-        let Some(uv_gradient) =
-            analytic_uv_refinement_gradient(output, chart, &sample_vertices, &current, target_uvs)
-        else {
-            break;
-        };
-        let uv_gradient = uv_gradient.into_iter().collect::<HashMap<_, _>>();
-        let mut candidate = model.clone();
-        candidate.zero_grads();
-        for sample in &samples {
-            let grad = *uv_gradient.get(&sample.vertex)?;
-            candidate.accumulate_output_grad(&sample.input, [grad.x, grad.y]);
-        }
-        candidate.step(dirichlet_lr, samples.len() as f64);
-
-        let candidate_uvs = model_chart_uvs(&candidate, &samples)?;
-        if !chart_uvs_are_valid(output, chart, &candidate_uvs) {
-            dirichlet_lr *= 0.5;
-            if dirichlet_lr < 1.0e-8 {
-                break;
-            }
-            continue;
-        }
-        let Some(candidate_objective) =
-            stable_dirichlet_refinement_objective(output, chart, &candidate_uvs, target_uvs)
-        else {
-            break;
-        };
-        if candidate_objective <= best_objective {
-            model = candidate;
-            best = candidate_uvs;
-            best_objective = candidate_objective;
-        } else {
-            dirichlet_lr *= 0.5;
-            if dirichlet_lr < 1.0e-8 {
-                break;
-            }
-        }
-    }
-
-    Some(best)
+) -> Option<PaperSirenFit> {
+    fit_paper_siren_chart_uvs(output, chart, target_uvs)
 }
 
-fn model_chart_uvs(model: &TinySiren, samples: &[SirenSample]) -> Option<HashMap<usize, Vec2>> {
+fn fit_paper_siren_chart_uvs(
+    output: &MeshAsset,
+    chart: &Chart,
+    target_uvs: &HashMap<usize, Vec2>,
+) -> Option<PaperSirenFit> {
+    match paper_native_device_preference() {
+        PaperNativeDevicePreference::Cpu => {
+            fit_paper_siren_chart_uvs_cpu(output, chart, target_uvs).map(|uvs| PaperSirenFit {
+                uvs,
+                device: PaperNativeFitDevice::Cpu,
+            })
+        }
+        PaperNativeDevicePreference::Cuda => {
+            #[cfg(feature = "cuda")]
+            {
+                fit_paper_siren_chart_uvs_cuda(output, chart, target_uvs).map(|uvs| PaperSirenFit {
+                    uvs,
+                    device: PaperNativeFitDevice::Cuda,
+                })
+            }
+            #[cfg(not(feature = "cuda"))]
+            {
+                None
+            }
+        }
+        PaperNativeDevicePreference::Auto => {
+            #[cfg(feature = "cuda")]
+            {
+                if let Some(cuda_uvs) = fit_paper_siren_chart_uvs_cuda(output, chart, target_uvs) {
+                    return Some(PaperSirenFit {
+                        uvs: cuda_uvs,
+                        device: PaperNativeFitDevice::Cuda,
+                    });
+                }
+            }
+            fit_paper_siren_chart_uvs_cpu(output, chart, target_uvs).map(|uvs| PaperSirenFit {
+                uvs,
+                device: PaperNativeFitDevice::Cpu,
+            })
+        }
+    }
+}
+
+fn paper_native_exhaustive() -> bool {
+    std::env::var("NEURALUV_PAPER_NATIVE_EXHAUSTIVE")
+        .map(|value| is_truthy_env(&value))
+        .unwrap_or(false)
+}
+
+fn paper_native_should_consider_chart(chart: &Chart, target_energy: Option<f64>) -> bool {
+    if paper_native_exhaustive() {
+        return true;
+    }
+    if chart.face_indices.len() > paper_native_optimization_face_limit() {
+        return false;
+    }
+    if target_energy
+        .map(|energy| energy.is_finite() && energy <= PAPER_NATIVE_SKIP_ENERGY)
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    true
+}
+
+fn paper_native_candidate_score(chart: &Chart, target_energy: Option<f64>) -> f64 {
+    let energy = target_energy.unwrap_or(PAPER_NATIVE_SKIP_ENERGY * 2.0);
+    if !energy.is_finite() {
+        return PAPER_NATIVE_SKIP_ENERGY * 2.0;
+    }
+    energy / (chart.face_indices.len().max(1) as f64).sqrt()
+}
+
+fn is_truthy_env(value: &str) -> bool {
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+fn paper_native_optimization_face_limit() -> usize {
+    std::env::var("NEURALUV_PAPER_NATIVE_MAX_OPT_FACES")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(PAPER_NATIVE_DEFAULT_OPTIMIZE_FACE_LIMIT)
+}
+
+fn auto_harmonic_face_limit() -> usize {
+    std::env::var("NEURALUV_AUTO_HARMONIC_MAX_FACES")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(AUTO_DEFAULT_HARMONIC_FACE_LIMIT)
+}
+
+fn paper_native_optimization_chart_limit() -> usize {
+    std::env::var("NEURALUV_PAPER_NATIVE_MAX_OPT_CHARTS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(PAPER_NATIVE_DEFAULT_OPTIMIZE_CHART_LIMIT)
+}
+
+fn paper_native_device_preference() -> PaperNativeDevicePreference {
+    match std::env::var("NEURALUV_PAPER_NATIVE_DEVICE") {
+        Ok(value) if value.eq_ignore_ascii_case("cpu") => PaperNativeDevicePreference::Cpu,
+        Ok(value) if value.eq_ignore_ascii_case("cuda") || value.eq_ignore_ascii_case("gpu") => {
+            PaperNativeDevicePreference::Cuda
+        }
+        _ => PaperNativeDevicePreference::Auto,
+    }
+}
+
+#[cfg(feature = "cuda")]
+fn paper_native_cuda_ordinal() -> usize {
+    std::env::var("NEURALUV_PAPER_NATIVE_CUDA_ORDINAL")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(0)
+}
+
+#[cfg(feature = "cuda")]
+thread_local! {
+    static PAPER_NATIVE_CUDA_DEVICE: std::cell::RefCell<Option<(usize, dfdx::prelude::Cuda)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(feature = "cuda")]
+fn paper_native_cuda_device() -> Option<dfdx::prelude::Cuda> {
+    let ordinal = paper_native_cuda_ordinal();
+    PAPER_NATIVE_CUDA_DEVICE.with(|slot| {
+        if let Some((cached_ordinal, dev)) = slot.borrow().as_ref() {
+            if *cached_ordinal == ordinal {
+                return Some(dev.clone());
+            }
+        }
+        let dev = dfdx::prelude::Cuda::try_build(ordinal, 0).ok()?;
+        *slot.borrow_mut() = Some((ordinal, dev.clone()));
+        Some(dev)
+    })
+}
+
+fn fit_paper_siren_chart_uvs_cpu(
+    output: &MeshAsset,
+    chart: &Chart,
+    target_uvs: &HashMap<usize, Vec2>,
+) -> Option<HashMap<usize, Vec2>> {
+    use dfdx::prelude::*;
+
+    type PaperSiren = (
+        (Linear<PAPER_NATIVE_INPUT_DIM, PAPER_NATIVE_HIDDEN_DIM>, Sin),
+        (
+            Linear<PAPER_NATIVE_HIDDEN_DIM, PAPER_NATIVE_HIDDEN_DIM>,
+            Sin,
+        ),
+        (
+            Linear<PAPER_NATIVE_HIDDEN_DIM, PAPER_NATIVE_HIDDEN_DIM>,
+            Sin,
+        ),
+        (
+            Linear<PAPER_NATIVE_HIDDEN_DIM, PAPER_NATIVE_HIDDEN_DIM>,
+            Sin,
+        ),
+        Linear<PAPER_NATIVE_HIDDEN_DIM, 2>,
+    );
+
+    let samples = normalized_chart_samples(output, chart, target_uvs)?;
+    if samples.len() < 3 || samples.len() > PAPER_NATIVE_MAX_AUTODIFF_VERTICES {
+        return None;
+    }
+    let face_tensors = PaperFaceTensors::from_chart(output, chart, &samples)?;
+    if face_tensors.face_count == 0 || face_tensors.face_count > PAPER_NATIVE_MAX_AUTODIFF_FACES {
+        return None;
+    }
+
+    let dev: Cpu = Default::default();
+    let face_tensors = PaperFaceTensorsCpu::new(&dev, &face_tensors);
+    let mut model = dev.build_module::<PaperSiren, f32>();
+    initialize_paper_siren(&dev, &mut model, samples.len() as u64);
+    let mut grads = model.alloc_grads();
+    let mut opt = dfdx::optim::Adam::new(
+        &model,
+        dfdx::optim::AdamConfig {
+            lr: 1.0e-4,
+            ..Default::default()
+        },
+    );
+
+    let feature_values = samples
+        .iter()
+        .flat_map(|sample| sample.input.iter().map(|&value| value as f32))
+        .collect::<Vec<_>>();
+    let target_values = samples
+        .iter()
+        .flat_map(|sample| [sample.target.x as f32, sample.target.y as f32])
+        .collect::<Vec<_>>();
+    let x = dev.tensor_from_vec(
+        feature_values,
+        (samples.len(), Const::<PAPER_NATIVE_INPUT_DIM>),
+    );
+    let target = dev.tensor_from_vec(target_values, (samples.len(), Const::<2>));
+    let mut best_uvs = None;
+    let mut best_objective = f64::INFINITY;
+    let mut stale_steps = 0_usize;
+    let iteration_budget = paper_native_iteration_budget();
+    let warmup_budget = PAPER_NATIVE_WARMUP_ITERS.min((iteration_budget / 4).max(1));
+
+    for iter in 0..iteration_budget {
+        let prediction = model.forward_mut(x.clone().trace(grads));
+        let warmup_weight = if iter < warmup_budget {
+            10.0 * (1.0 - iter as f32 / warmup_budget as f32).max(0.05)
+        } else {
+            0.0
+        };
+        let alpha = 0.1 + (10.0 - 0.1) * (-5.0 * iter as f32 / iteration_budget as f32).exp();
+        let loss = paper_autodiff_loss(
+            &dev,
+            prediction,
+            target.clone(),
+            &face_tensors,
+            alpha,
+            warmup_weight,
+        );
+        grads = loss.backward();
+        if opt.update(&mut model, &grads).is_err() {
+            return None;
+        }
+        model.zero_grads(&mut grads);
+
+        if iter % 50 == 0 || iter + 1 == iteration_budget {
+            let candidate = paper_model_chart_uvs(&model, &x, &samples)?;
+            if chart_uvs_are_valid(output, chart, &candidate) {
+                if let Some(objective) =
+                    stable_dirichlet_refinement_objective(output, chart, &candidate, target_uvs)
+                {
+                    if objective + 1.0e-7 < best_objective {
+                        best_objective = objective;
+                        best_uvs = Some(candidate);
+                        stale_steps = 0;
+                    } else {
+                        stale_steps += 50;
+                    }
+                }
+            } else {
+                stale_steps += 50;
+            }
+            if iter > warmup_budget && stale_steps >= 600 {
+                break;
+            }
+        }
+    }
+
+    best_uvs
+}
+
+#[cfg(feature = "cuda")]
+fn fit_paper_siren_chart_uvs_cuda(
+    output: &MeshAsset,
+    chart: &Chart,
+    target_uvs: &HashMap<usize, Vec2>,
+) -> Option<HashMap<usize, Vec2>> {
+    use dfdx::prelude::*;
+
+    type PaperSiren = (
+        (Linear<PAPER_NATIVE_INPUT_DIM, PAPER_NATIVE_HIDDEN_DIM>, Sin),
+        (
+            Linear<PAPER_NATIVE_HIDDEN_DIM, PAPER_NATIVE_HIDDEN_DIM>,
+            Sin,
+        ),
+        (
+            Linear<PAPER_NATIVE_HIDDEN_DIM, PAPER_NATIVE_HIDDEN_DIM>,
+            Sin,
+        ),
+        (
+            Linear<PAPER_NATIVE_HIDDEN_DIM, PAPER_NATIVE_HIDDEN_DIM>,
+            Sin,
+        ),
+        Linear<PAPER_NATIVE_HIDDEN_DIM, 2>,
+    );
+
+    let samples = normalized_chart_samples(output, chart, target_uvs)?;
+    if samples.len() < 3 || samples.len() > PAPER_NATIVE_MAX_AUTODIFF_VERTICES {
+        return None;
+    }
+    let face_tensors = PaperFaceTensors::from_chart(output, chart, &samples)?;
+    if face_tensors.face_count == 0 || face_tensors.face_count > PAPER_NATIVE_MAX_AUTODIFF_FACES {
+        return None;
+    }
+
+    let dev = paper_native_cuda_device()?;
+    let face_tensors = PaperFaceTensorsCuda::new(&dev, &face_tensors);
+    let mut model = dev.build_module::<PaperSiren, f32>();
+    initialize_paper_siren_cuda(&dev, &mut model, samples.len() as u64);
+    let mut grads = model.alloc_grads();
+    let mut opt = dfdx::optim::Adam::new(
+        &model,
+        dfdx::optim::AdamConfig {
+            lr: 1.0e-4,
+            ..Default::default()
+        },
+    );
+
+    let feature_values = samples
+        .iter()
+        .flat_map(|sample| sample.input.iter().map(|&value| value as f32))
+        .collect::<Vec<_>>();
+    let target_values = samples
+        .iter()
+        .flat_map(|sample| [sample.target.x as f32, sample.target.y as f32])
+        .collect::<Vec<_>>();
+    let x = dev.tensor_from_vec(
+        feature_values,
+        (samples.len(), Const::<PAPER_NATIVE_INPUT_DIM>),
+    );
+    let target = dev.tensor_from_vec(target_values, (samples.len(), Const::<2>));
+    let mut best_uvs = None;
+    let mut best_objective = f64::INFINITY;
+    let mut stale_steps = 0_usize;
+    let iteration_budget = paper_native_iteration_budget();
+    let warmup_budget = PAPER_NATIVE_WARMUP_ITERS.min((iteration_budget / 4).max(1));
+
+    for iter in 0..iteration_budget {
+        let prediction = model.forward_mut(x.clone().trace(grads));
+        let warmup_weight = if iter < warmup_budget {
+            10.0 * (1.0 - iter as f32 / warmup_budget as f32).max(0.05)
+        } else {
+            0.0
+        };
+        let alpha = 0.1 + (10.0 - 0.1) * (-5.0 * iter as f32 / iteration_budget as f32).exp();
+        let loss = paper_autodiff_loss_cuda(
+            &dev,
+            prediction,
+            target.clone(),
+            &face_tensors,
+            alpha,
+            warmup_weight,
+        );
+        grads = loss.backward();
+        if opt.update(&mut model, &grads).is_err() {
+            return None;
+        }
+        model.zero_grads(&mut grads);
+
+        if iter % 50 == 0 || iter + 1 == iteration_budget {
+            let candidate = paper_model_chart_uvs_cuda(&model, &x, &samples)?;
+            if chart_uvs_are_valid(output, chart, &candidate) {
+                if let Some(objective) =
+                    stable_dirichlet_refinement_objective(output, chart, &candidate, target_uvs)
+                {
+                    if objective + 1.0e-7 < best_objective {
+                        best_objective = objective;
+                        best_uvs = Some(candidate);
+                        stale_steps = 0;
+                    } else {
+                        stale_steps += 50;
+                    }
+                }
+            } else {
+                stale_steps += 50;
+            }
+            if iter > warmup_budget && stale_steps >= 600 {
+                break;
+            }
+        }
+    }
+
+    best_uvs
+}
+
+fn paper_native_iteration_budget() -> usize {
+    if let Ok(value) = std::env::var("NEURALUV_PAPER_NATIVE_ITERS") {
+        if let Ok(parsed) = value.parse::<usize>() {
+            return parsed.max(1);
+        }
+    }
+    if cfg!(test) {
+        80
+    } else {
+        PAPER_NATIVE_ITERS
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PaperFaceTensors {
+    face_count: usize,
+    a: Vec<usize>,
+    b: Vec<usize>,
+    c: Vec<usize>,
+    inv00: Vec<f32>,
+    inv01: Vec<f32>,
+    inv11: Vec<f32>,
+    area: Vec<f32>,
+    total_area: f32,
+}
+
+impl PaperFaceTensors {
+    fn from_chart(output: &MeshAsset, chart: &Chart, samples: &[SirenSample]) -> Option<Self> {
+        let local_index = samples
+            .iter()
+            .enumerate()
+            .map(|(local, sample)| (sample.vertex, local))
+            .collect::<HashMap<_, _>>();
+        let mut a = Vec::with_capacity(chart.face_indices.len());
+        let mut b = Vec::with_capacity(chart.face_indices.len());
+        let mut c = Vec::with_capacity(chart.face_indices.len());
+        let mut inv00 = Vec::with_capacity(chart.face_indices.len());
+        let mut inv01 = Vec::with_capacity(chart.face_indices.len());
+        let mut inv11 = Vec::with_capacity(chart.face_indices.len());
+        let mut area = Vec::with_capacity(chart.face_indices.len());
+        let mut total_area = 0.0_f32;
+
+        for &face_index in &chart.face_indices {
+            let face = *output.mesh.faces.get(face_index)?;
+            let [va, vb, vc] = face.0;
+            let uv = [
+                Vec2::new(0.0, 0.0),
+                Vec2::new(1.0, 0.0),
+                Vec2::new(0.0, 1.0),
+            ];
+            let data = local_face_jacobian_data(output, face, uv)?;
+            let area_f32 = data.area as f32;
+            if area_f32 <= 0.0 || !area_f32.is_finite() {
+                return None;
+            }
+            a.push(*local_index.get(&va)?);
+            b.push(*local_index.get(&vb)?);
+            c.push(*local_index.get(&vc)?);
+            inv00.push(data.inv00 as f32);
+            inv01.push(data.inv01 as f32);
+            inv11.push(data.inv11 as f32);
+            area.push(area_f32);
+            total_area += area_f32;
+        }
+
+        (total_area > 0.0).then_some(Self {
+            face_count: a.len(),
+            a,
+            b,
+            c,
+            inv00,
+            inv01,
+            inv11,
+            area,
+            total_area,
+        })
+    }
+}
+
+struct PaperFaceTensorsCpu {
+    a: dfdx::prelude::Tensor<(usize,), usize, dfdx::prelude::Cpu>,
+    b: dfdx::prelude::Tensor<(usize,), usize, dfdx::prelude::Cpu>,
+    c: dfdx::prelude::Tensor<(usize,), usize, dfdx::prelude::Cpu>,
+    col0: dfdx::prelude::Tensor<(usize,), usize, dfdx::prelude::Cpu>,
+    col1: dfdx::prelude::Tensor<(usize,), usize, dfdx::prelude::Cpu>,
+    inv00: dfdx::prelude::Tensor<(usize,), f32, dfdx::prelude::Cpu>,
+    inv01: dfdx::prelude::Tensor<(usize,), f32, dfdx::prelude::Cpu>,
+    inv11: dfdx::prelude::Tensor<(usize,), f32, dfdx::prelude::Cpu>,
+    area: dfdx::prelude::Tensor<(usize,), f32, dfdx::prelude::Cpu>,
+    zeros: dfdx::prelude::Tensor<(usize,), f32, dfdx::prelude::Cpu>,
+    total_area: f32,
+}
+
+impl PaperFaceTensorsCpu {
+    fn new(dev: &dfdx::prelude::Cpu, faces: &PaperFaceTensors) -> Self {
+        use dfdx::prelude::*;
+
+        let f = faces.face_count;
+        Self {
+            a: dev.tensor_from_vec(faces.a.clone(), (f,)),
+            b: dev.tensor_from_vec(faces.b.clone(), (f,)),
+            c: dev.tensor_from_vec(faces.c.clone(), (f,)),
+            col0: dev.tensor_from_vec(vec![0; f], (f,)),
+            col1: dev.tensor_from_vec(vec![1; f], (f,)),
+            inv00: dev.tensor_from_vec(faces.inv00.clone(), (f,)),
+            inv01: dev.tensor_from_vec(faces.inv01.clone(), (f,)),
+            inv11: dev.tensor_from_vec(faces.inv11.clone(), (f,)),
+            area: dev.tensor_from_vec(faces.area.clone(), (f,)),
+            zeros: dev.tensor_from_vec(vec![0.0; f], (f,)),
+            total_area: faces.total_area,
+        }
+    }
+}
+
+#[cfg(feature = "cuda")]
+struct PaperFaceTensorsCuda {
+    a: dfdx::prelude::Tensor<(usize,), usize, dfdx::prelude::Cuda>,
+    b: dfdx::prelude::Tensor<(usize,), usize, dfdx::prelude::Cuda>,
+    c: dfdx::prelude::Tensor<(usize,), usize, dfdx::prelude::Cuda>,
+    col0: dfdx::prelude::Tensor<(usize,), usize, dfdx::prelude::Cuda>,
+    col1: dfdx::prelude::Tensor<(usize,), usize, dfdx::prelude::Cuda>,
+    inv00: dfdx::prelude::Tensor<(usize,), f32, dfdx::prelude::Cuda>,
+    inv01: dfdx::prelude::Tensor<(usize,), f32, dfdx::prelude::Cuda>,
+    inv11: dfdx::prelude::Tensor<(usize,), f32, dfdx::prelude::Cuda>,
+    area: dfdx::prelude::Tensor<(usize,), f32, dfdx::prelude::Cuda>,
+    zeros: dfdx::prelude::Tensor<(usize,), f32, dfdx::prelude::Cuda>,
+    total_area: f32,
+}
+
+#[cfg(feature = "cuda")]
+impl PaperFaceTensorsCuda {
+    fn new(dev: &dfdx::prelude::Cuda, faces: &PaperFaceTensors) -> Self {
+        use dfdx::prelude::*;
+
+        let f = faces.face_count;
+        Self {
+            a: dev.tensor_from_vec(faces.a.clone(), (f,)),
+            b: dev.tensor_from_vec(faces.b.clone(), (f,)),
+            c: dev.tensor_from_vec(faces.c.clone(), (f,)),
+            col0: dev.tensor_from_vec(vec![0; f], (f,)),
+            col1: dev.tensor_from_vec(vec![1; f], (f,)),
+            inv00: dev.tensor_from_vec(faces.inv00.clone(), (f,)),
+            inv01: dev.tensor_from_vec(faces.inv01.clone(), (f,)),
+            inv11: dev.tensor_from_vec(faces.inv11.clone(), (f,)),
+            area: dev.tensor_from_vec(faces.area.clone(), (f,)),
+            zeros: dev.tensor_from_vec(vec![0.0; f], (f,)),
+            total_area: faces.total_area,
+        }
+    }
+}
+
+fn paper_autodiff_loss<T>(
+    _dev: &dfdx::prelude::Cpu,
+    prediction: dfdx::prelude::Tensor<(usize, dfdx::prelude::Const<2>), f32, dfdx::prelude::Cpu, T>,
+    target: dfdx::prelude::Tensor<(usize, dfdx::prelude::Const<2>), f32, dfdx::prelude::Cpu>,
+    faces: &PaperFaceTensorsCpu,
+    alpha: f32,
+    warmup_weight: f32,
+) -> dfdx::prelude::Tensor<(), f32, dfdx::prelude::Cpu, T>
+where
+    T: dfdx::prelude::Tape<f32, dfdx::prelude::Cpu>,
+{
+    use dfdx::prelude::*;
+
+    let comp = |indices: dfdx::prelude::Tensor<(usize,), usize, dfdx::prelude::Cpu>,
+                column: dfdx::prelude::Tensor<(usize,), usize, dfdx::prelude::Cpu>| {
+        prediction.retaped::<T>().gather(indices).select(column)
+    };
+    let du1_x =
+        comp(faces.b.clone(), faces.col0.clone()) - comp(faces.a.clone(), faces.col0.clone());
+    let du1_y =
+        comp(faces.b.clone(), faces.col1.clone()) - comp(faces.a.clone(), faces.col1.clone());
+    let du2_x =
+        comp(faces.c.clone(), faces.col0.clone()) - comp(faces.a.clone(), faces.col0.clone());
+    let du2_y =
+        comp(faces.c.clone(), faces.col1.clone()) - comp(faces.a.clone(), faces.col1.clone());
+
+    let j00 = du1_x * faces.inv00.clone();
+    let j01 = du2_x * faces.inv11.clone()
+        + (comp(faces.b.clone(), faces.col0.clone()) - comp(faces.a.clone(), faces.col0.clone()))
+            * faces.inv01.clone();
+    let j10 = du1_y * faces.inv00.clone();
+    let j11 = du2_y * faces.inv11.clone()
+        + (comp(faces.b.clone(), faces.col1.clone()) - comp(faces.a.clone(), faces.col1.clone()))
+            * faces.inv01.clone();
+    let frob = j00.retaped::<T>().square()
+        + j01.retaped::<T>().square()
+        + j10.retaped::<T>().square()
+        + j11.retaped::<T>().square();
+    let det = j00 * j11 - j01 * j10;
+    let eps = 1.0e-4_f32;
+    let delta = det.retaped::<T>() - eps;
+    let standard = det.retaped::<T>().square().recip();
+    let taylor = delta.retaped::<T>().square() * (3.0 / eps.powi(4))
+        + delta * (-2.0 / eps.powi(3))
+        + (1.0 / eps.powi(2));
+    let stable_inv = det.retaped::<T>().gt(eps).choose(standard, taylor);
+    let dirichlet =
+        ((frob.retaped::<T>() + frob * stable_inv) * faces.area.clone()).sum() / faces.total_area;
+
+    let inj_margin = 1.0e-3_f32;
+    let injectivity = ((det * -1.0 + inj_margin)
+        .maximum(faces.zeros.clone())
+        .square())
+    .mean();
+    let warmup = (prediction - target).square().mean();
+
+    dirichlet + injectivity * alpha + warmup * warmup_weight
+}
+
+#[cfg(feature = "cuda")]
+fn paper_autodiff_loss_cuda<T>(
+    _dev: &dfdx::prelude::Cuda,
+    prediction: dfdx::prelude::Tensor<
+        (usize, dfdx::prelude::Const<2>),
+        f32,
+        dfdx::prelude::Cuda,
+        T,
+    >,
+    target: dfdx::prelude::Tensor<(usize, dfdx::prelude::Const<2>), f32, dfdx::prelude::Cuda>,
+    faces: &PaperFaceTensorsCuda,
+    alpha: f32,
+    warmup_weight: f32,
+) -> dfdx::prelude::Tensor<(), f32, dfdx::prelude::Cuda, T>
+where
+    T: dfdx::prelude::Tape<f32, dfdx::prelude::Cuda>,
+{
+    use dfdx::prelude::*;
+
+    let comp =
+        |indices: dfdx::prelude::Tensor<(usize,), usize, dfdx::prelude::Cuda>,
+         column: dfdx::prelude::Tensor<(usize,), usize, dfdx::prelude::Cuda>| {
+            prediction.retaped::<T>().gather(indices).select(column)
+        };
+    let du1_x =
+        comp(faces.b.clone(), faces.col0.clone()) - comp(faces.a.clone(), faces.col0.clone());
+    let du1_y =
+        comp(faces.b.clone(), faces.col1.clone()) - comp(faces.a.clone(), faces.col1.clone());
+    let du2_x =
+        comp(faces.c.clone(), faces.col0.clone()) - comp(faces.a.clone(), faces.col0.clone());
+    let du2_y =
+        comp(faces.c.clone(), faces.col1.clone()) - comp(faces.a.clone(), faces.col1.clone());
+
+    let j00 = du1_x * faces.inv00.clone();
+    let j01 = du2_x * faces.inv11.clone()
+        + (comp(faces.b.clone(), faces.col0.clone()) - comp(faces.a.clone(), faces.col0.clone()))
+            * faces.inv01.clone();
+    let j10 = du1_y * faces.inv00.clone();
+    let j11 = du2_y * faces.inv11.clone()
+        + (comp(faces.b.clone(), faces.col1.clone()) - comp(faces.a.clone(), faces.col1.clone()))
+            * faces.inv01.clone();
+    let frob = j00.retaped::<T>().square()
+        + j01.retaped::<T>().square()
+        + j10.retaped::<T>().square()
+        + j11.retaped::<T>().square();
+    let det = j00 * j11 - j01 * j10;
+    let eps = 1.0e-4_f32;
+    let delta = det.retaped::<T>() - eps;
+    let standard = det.retaped::<T>().square().recip();
+    let taylor = delta.retaped::<T>().square() * (3.0 / eps.powi(4))
+        + delta * (-2.0 / eps.powi(3))
+        + (1.0 / eps.powi(2));
+    let stable_inv = det.retaped::<T>().gt(eps).choose(standard, taylor);
+    let dirichlet =
+        ((frob.retaped::<T>() + frob * stable_inv) * faces.area.clone()).sum() / faces.total_area;
+
+    let inj_margin = 1.0e-3_f32;
+    let injectivity = ((det * -1.0 + inj_margin)
+        .maximum(faces.zeros.clone())
+        .square())
+    .mean();
+    let warmup = (prediction - target).square().mean();
+
+    dirichlet + injectivity * alpha + warmup * warmup_weight
+}
+
+fn initialize_paper_siren(
+    dev: &dfdx::prelude::Cpu,
+    model: &mut (
+        (
+            dfdx::nn::modules::Linear<
+                PAPER_NATIVE_INPUT_DIM,
+                PAPER_NATIVE_HIDDEN_DIM,
+                f32,
+                dfdx::prelude::Cpu,
+            >,
+            dfdx::nn::modules::Sin,
+        ),
+        (
+            dfdx::nn::modules::Linear<
+                PAPER_NATIVE_HIDDEN_DIM,
+                PAPER_NATIVE_HIDDEN_DIM,
+                f32,
+                dfdx::prelude::Cpu,
+            >,
+            dfdx::nn::modules::Sin,
+        ),
+        (
+            dfdx::nn::modules::Linear<
+                PAPER_NATIVE_HIDDEN_DIM,
+                PAPER_NATIVE_HIDDEN_DIM,
+                f32,
+                dfdx::prelude::Cpu,
+            >,
+            dfdx::nn::modules::Sin,
+        ),
+        (
+            dfdx::nn::modules::Linear<
+                PAPER_NATIVE_HIDDEN_DIM,
+                PAPER_NATIVE_HIDDEN_DIM,
+                f32,
+                dfdx::prelude::Cpu,
+            >,
+            dfdx::nn::modules::Sin,
+        ),
+        dfdx::nn::modules::Linear<PAPER_NATIVE_HIDDEN_DIM, 2, f32, dfdx::prelude::Cpu>,
+    ),
+    salt: u64,
+) {
+    let mut rng = Lcg::new(0xA24B_AED4_963E_E407 ^ salt);
+    fill_linear_siren::<PAPER_NATIVE_INPUT_DIM, PAPER_NATIVE_HIDDEN_DIM>(
+        dev,
+        &mut model.0 .0,
+        &mut rng,
+        1.0 / PAPER_NATIVE_INPUT_DIM as f64,
+        PAPER_NATIVE_OMEGA0,
+    );
+    let hidden_bound = (6.0 / PAPER_NATIVE_HIDDEN_DIM as f64).sqrt() / PAPER_NATIVE_OMEGA0;
+    fill_linear_siren::<PAPER_NATIVE_HIDDEN_DIM, PAPER_NATIVE_HIDDEN_DIM>(
+        dev,
+        &mut model.1 .0,
+        &mut rng,
+        hidden_bound,
+        PAPER_NATIVE_OMEGA0,
+    );
+    fill_linear_siren::<PAPER_NATIVE_HIDDEN_DIM, PAPER_NATIVE_HIDDEN_DIM>(
+        dev,
+        &mut model.2 .0,
+        &mut rng,
+        hidden_bound,
+        PAPER_NATIVE_OMEGA0,
+    );
+    fill_linear_siren::<PAPER_NATIVE_HIDDEN_DIM, PAPER_NATIVE_HIDDEN_DIM>(
+        dev,
+        &mut model.3 .0,
+        &mut rng,
+        hidden_bound,
+        PAPER_NATIVE_OMEGA0,
+    );
+    fill_linear_siren::<PAPER_NATIVE_HIDDEN_DIM, 2>(dev, &mut model.4, &mut rng, hidden_bound, 1.0);
+}
+
+#[cfg(feature = "cuda")]
+fn initialize_paper_siren_cuda(
+    dev: &dfdx::prelude::Cuda,
+    model: &mut (
+        (
+            dfdx::nn::modules::Linear<
+                PAPER_NATIVE_INPUT_DIM,
+                PAPER_NATIVE_HIDDEN_DIM,
+                f32,
+                dfdx::prelude::Cuda,
+            >,
+            dfdx::nn::modules::Sin,
+        ),
+        (
+            dfdx::nn::modules::Linear<
+                PAPER_NATIVE_HIDDEN_DIM,
+                PAPER_NATIVE_HIDDEN_DIM,
+                f32,
+                dfdx::prelude::Cuda,
+            >,
+            dfdx::nn::modules::Sin,
+        ),
+        (
+            dfdx::nn::modules::Linear<
+                PAPER_NATIVE_HIDDEN_DIM,
+                PAPER_NATIVE_HIDDEN_DIM,
+                f32,
+                dfdx::prelude::Cuda,
+            >,
+            dfdx::nn::modules::Sin,
+        ),
+        (
+            dfdx::nn::modules::Linear<
+                PAPER_NATIVE_HIDDEN_DIM,
+                PAPER_NATIVE_HIDDEN_DIM,
+                f32,
+                dfdx::prelude::Cuda,
+            >,
+            dfdx::nn::modules::Sin,
+        ),
+        dfdx::nn::modules::Linear<PAPER_NATIVE_HIDDEN_DIM, 2, f32, dfdx::prelude::Cuda>,
+    ),
+    salt: u64,
+) {
+    let mut rng = Lcg::new(0xA24B_AED4_963E_E407 ^ salt);
+    fill_linear_siren_cuda::<PAPER_NATIVE_INPUT_DIM, PAPER_NATIVE_HIDDEN_DIM>(
+        dev,
+        &mut model.0 .0,
+        &mut rng,
+        1.0 / PAPER_NATIVE_INPUT_DIM as f64,
+        PAPER_NATIVE_OMEGA0,
+    );
+    let hidden_bound = (6.0 / PAPER_NATIVE_HIDDEN_DIM as f64).sqrt() / PAPER_NATIVE_OMEGA0;
+    fill_linear_siren_cuda::<PAPER_NATIVE_HIDDEN_DIM, PAPER_NATIVE_HIDDEN_DIM>(
+        dev,
+        &mut model.1 .0,
+        &mut rng,
+        hidden_bound,
+        PAPER_NATIVE_OMEGA0,
+    );
+    fill_linear_siren_cuda::<PAPER_NATIVE_HIDDEN_DIM, PAPER_NATIVE_HIDDEN_DIM>(
+        dev,
+        &mut model.2 .0,
+        &mut rng,
+        hidden_bound,
+        PAPER_NATIVE_OMEGA0,
+    );
+    fill_linear_siren_cuda::<PAPER_NATIVE_HIDDEN_DIM, PAPER_NATIVE_HIDDEN_DIM>(
+        dev,
+        &mut model.3 .0,
+        &mut rng,
+        hidden_bound,
+        PAPER_NATIVE_OMEGA0,
+    );
+    fill_linear_siren_cuda::<PAPER_NATIVE_HIDDEN_DIM, 2>(
+        dev,
+        &mut model.4,
+        &mut rng,
+        hidden_bound,
+        1.0,
+    );
+}
+
+fn fill_linear_siren<const I: usize, const O: usize>(
+    dev: &dfdx::prelude::Cpu,
+    layer: &mut dfdx::nn::modules::Linear<I, O, f32, dfdx::prelude::Cpu>,
+    rng: &mut Lcg,
+    bound: f64,
+    folded_omega: f64,
+) {
+    use dfdx::prelude::*;
+
+    let weights = (0..(O * I))
+        .map(|_| (rng.uniform(-bound, bound) * folded_omega) as f32)
+        .collect::<Vec<_>>();
+    layer.weight = dev.tensor_from_vec(weights, (Const::<O>, Const::<I>));
+    layer.bias = dev.tensor_from_vec(vec![0.0; O], (Const::<O>,));
+}
+
+#[cfg(feature = "cuda")]
+fn fill_linear_siren_cuda<const I: usize, const O: usize>(
+    dev: &dfdx::prelude::Cuda,
+    layer: &mut dfdx::nn::modules::Linear<I, O, f32, dfdx::prelude::Cuda>,
+    rng: &mut Lcg,
+    bound: f64,
+    folded_omega: f64,
+) {
+    use dfdx::prelude::*;
+
+    let weights = (0..(O * I))
+        .map(|_| (rng.uniform(-bound, bound) * folded_omega) as f32)
+        .collect::<Vec<_>>();
+    layer.weight = dev.tensor_from_vec(weights, (Const::<O>, Const::<I>));
+    layer.bias = dev.tensor_from_vec(vec![0.0; O], (Const::<O>,));
+}
+
+fn paper_model_chart_uvs<M>(
+    model: &M,
+    x: &dfdx::prelude::Tensor<
+        (usize, dfdx::prelude::Const<PAPER_NATIVE_INPUT_DIM>),
+        f32,
+        dfdx::prelude::Cpu,
+    >,
+    samples: &[SirenSample],
+) -> Option<HashMap<usize, Vec2>>
+where
+    M: dfdx::prelude::Module<
+        dfdx::prelude::Tensor<
+            (usize, dfdx::prelude::Const<PAPER_NATIVE_INPUT_DIM>),
+            f32,
+            dfdx::prelude::Cpu,
+        >,
+        Output = dfdx::prelude::Tensor<(usize, dfdx::prelude::Const<2>), f32, dfdx::prelude::Cpu>,
+    >,
+{
+    let values = model.forward(x.clone()).as_vec();
+    if values.len() != samples.len() * 2 {
+        return None;
+    }
     let mut fitted = HashMap::new();
-    for sample in samples {
-        let [x, y] = model.forward(&sample.input);
+    for (sample, uv) in samples.iter().zip(values.chunks_exact(2)) {
+        let x = uv[0] as f64;
+        let y = uv[1] as f64;
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        fitted.insert(sample.vertex, Vec2::new(x, y));
+    }
+    Some(fitted)
+}
+
+#[cfg(feature = "cuda")]
+fn paper_model_chart_uvs_cuda<M>(
+    model: &M,
+    x: &dfdx::prelude::Tensor<
+        (usize, dfdx::prelude::Const<PAPER_NATIVE_INPUT_DIM>),
+        f32,
+        dfdx::prelude::Cuda,
+    >,
+    samples: &[SirenSample],
+) -> Option<HashMap<usize, Vec2>>
+where
+    M: dfdx::prelude::Module<
+        dfdx::prelude::Tensor<
+            (usize, dfdx::prelude::Const<PAPER_NATIVE_INPUT_DIM>),
+            f32,
+            dfdx::prelude::Cuda,
+        >,
+        Output = dfdx::prelude::Tensor<(usize, dfdx::prelude::Const<2>), f32, dfdx::prelude::Cuda>,
+    >,
+{
+    let values = model.forward(x.clone()).as_vec();
+    if values.len() != samples.len() * 2 {
+        return None;
+    }
+    let mut fitted = HashMap::new();
+    for (sample, uv) in samples.iter().zip(values.chunks_exact(2)) {
+        let x = uv[0] as f64;
+        let y = uv[1] as f64;
         if !x.is_finite() || !y.is_finite() {
             return None;
         }
@@ -684,6 +1726,7 @@ struct SirenSample {
 
 fn normalized_chart_samples(
     output: &MeshAsset,
+    chart: &Chart,
     target_uvs: &HashMap<usize, Vec2>,
 ) -> Option<Vec<SirenSample>> {
     let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
@@ -703,12 +1746,16 @@ fn normalized_chart_samples(
     );
 
     let spectral_features =
-        low_frequency_laplacian_features(output, &vertices).unwrap_or_else(|| {
-            vertices
-                .iter()
-                .map(|_| Vec::<f64>::new())
-                .collect::<Vec<_>>()
-        });
+        lbo_mass_matrix_features(output, chart, &vertices, PAPER_NATIVE_SPECTRAL_RANK)
+            .or_else(|| {
+                low_frequency_laplacian_features(output, &vertices, PAPER_NATIVE_SPECTRAL_RANK)
+            })
+            .unwrap_or_else(|| {
+                vertices
+                    .iter()
+                    .map(|_| vec![0.0_f64; PAPER_NATIVE_SPECTRAL_RANK])
+                    .collect::<Vec<_>>()
+            });
 
     let mut samples = Vec::with_capacity(vertices.len());
     for (local_index, &vertex) in vertices.iter().enumerate() {
@@ -720,6 +1767,7 @@ fn normalized_chart_samples(
             2.0 * (p.z - min.z) / extent.z - 1.0,
         ];
         input.extend(spectral_features.get(local_index)?.iter().copied());
+        input.resize(PAPER_NATIVE_INPUT_DIM, 0.0);
         samples.push(SirenSample {
             vertex,
             input,
@@ -732,6 +1780,7 @@ fn normalized_chart_samples(
 fn low_frequency_laplacian_features(
     output: &MeshAsset,
     vertices: &[usize],
+    requested_features: usize,
 ) -> Option<Vec<Vec<f64>>> {
     let n = vertices.len();
     if !(3..=256).contains(&n) {
@@ -792,7 +1841,7 @@ fn low_frequency_laplacian_features(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    let feature_count = 2.min(n.saturating_sub(1));
+    let feature_count = requested_features.min(n.saturating_sub(1));
     let mut features = vec![Vec::with_capacity(feature_count); n];
     for &eigen_index in order.iter().skip(1).take(feature_count) {
         let mut column = (0..n)
@@ -802,6 +1851,101 @@ fn low_frequency_laplacian_features(
         for (row, value) in column.into_iter().enumerate() {
             features[row].push(value);
         }
+    }
+    for row in &mut features {
+        row.resize(requested_features, 0.0);
+    }
+    Some(features)
+}
+
+fn lbo_mass_matrix_features(
+    output: &MeshAsset,
+    chart: &Chart,
+    vertices: &[usize],
+    requested_features: usize,
+) -> Option<Vec<Vec<f64>>> {
+    let n = vertices.len();
+    if !(3..=PAPER_NATIVE_MAX_AUTODIFF_VERTICES).contains(&n) {
+        return None;
+    }
+    let local_index = vertices
+        .iter()
+        .enumerate()
+        .map(|(local, &vertex)| (vertex, local))
+        .collect::<HashMap<_, _>>();
+    let mut stiffness = vec![vec![0.0_f64; n]; n];
+    let mut mass = vec![0.0_f64; n];
+
+    for &face_index in &chart.face_indices {
+        let face = *output.mesh.faces.get(face_index)?;
+        let [a, b, c] = face.0;
+        let (Some(&ia), Some(&ib), Some(&ic)) = (
+            local_index.get(&a),
+            local_index.get(&b),
+            local_index.get(&c),
+        ) else {
+            continue;
+        };
+        let pa = *output.mesh.vertices.get(a)?;
+        let pb = *output.mesh.vertices.get(b)?;
+        let pc = *output.mesh.vertices.get(c)?;
+        let area = 0.5 * pb.sub(pa).cross(pc.sub(pa)).norm_squared().sqrt();
+        if !area.is_finite() || area <= 1.0e-12 {
+            continue;
+        }
+        for idx in [ia, ib, ic] {
+            mass[idx] += area / 3.0;
+        }
+        for (u, v, opposite, iu, iv) in [(a, b, c, ia, ib), (b, c, a, ib, ic), (c, a, b, ic, ia)] {
+            let cot = cotangent_at(output, opposite, u, v).unwrap_or(0.0);
+            let weight = (0.5 * cot).max(0.0);
+            let weight = if weight.is_finite() && weight > 1.0e-12 {
+                weight
+            } else {
+                1.0e-6
+            };
+            stiffness[iu][iu] += weight;
+            stiffness[iv][iv] += weight;
+            stiffness[iu][iv] -= weight;
+            stiffness[iv][iu] -= weight;
+        }
+    }
+
+    if mass
+        .iter()
+        .any(|&value| value <= 1.0e-12 || !value.is_finite())
+    {
+        return None;
+    }
+    let mut normalized = vec![vec![0.0_f64; n]; n];
+    for i in 0..n {
+        let mi = mass[i].sqrt();
+        for j in 0..n {
+            normalized[i][j] = stiffness[i][j] / (mi * mass[j].sqrt());
+        }
+    }
+
+    let (eigenvalues, eigenvectors) = jacobi_eigen_symmetric(normalized)?;
+    let mut order = (0..n).collect::<Vec<_>>();
+    order.sort_by(|&a, &b| {
+        eigenvalues[a]
+            .partial_cmp(&eigenvalues[b])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let feature_count = requested_features.min(n.saturating_sub(1));
+    let mut features = vec![Vec::with_capacity(requested_features); n];
+    for &eigen_index in order.iter().skip(1).take(feature_count) {
+        let mut column = (0..n)
+            .map(|row| eigenvectors[row][eigen_index] / mass[row].sqrt())
+            .collect::<Vec<_>>();
+        normalize_feature_column(&mut column)?;
+        for (row, value) in column.into_iter().enumerate() {
+            features[row].push(value);
+        }
+    }
+    for row in &mut features {
+        row.resize(requested_features, 0.0);
     }
     Some(features)
 }
@@ -898,6 +2042,7 @@ fn jacobi_eigen_symmetric(mut a: Vec<Vec<f64>>) -> Option<(Vec<f64>, Vec<Vec<f64
     Some((eigenvalues, v))
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
 struct TinySiren {
     input_dim: usize,
@@ -914,6 +2059,7 @@ struct TinySiren {
     gb2: Vec<f64>,
 }
 
+#[cfg(test)]
 impl TinySiren {
     fn new(input_dim: usize, hidden_dim: usize, output_dim: usize, omega: f64, salt: u64) -> Self {
         let mut rng = Lcg::new(0x9E37_79B9_7F4A_7C15 ^ salt);
@@ -1010,21 +2156,6 @@ impl TinySiren {
         hidden
     }
 
-    fn step(&mut self, lr: f64, batch_size: f64) {
-        let scale = lr / batch_size.max(1.0);
-        for (param, grad) in self.w1.iter_mut().zip(self.gw1.iter()) {
-            *param -= scale * grad.clamp(-10.0, 10.0);
-        }
-        for (param, grad) in self.b1.iter_mut().zip(self.gb1.iter()) {
-            *param -= scale * grad.clamp(-10.0, 10.0);
-        }
-        for (param, grad) in self.w2.iter_mut().zip(self.gw2.iter()) {
-            *param -= scale * grad.clamp(-10.0, 10.0);
-        }
-        for (param, grad) in self.b2.iter_mut().zip(self.gb2.iter()) {
-            *param -= scale * grad.clamp(-10.0, 10.0);
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1513,6 +2644,45 @@ mod tests {
     }
 
     #[test]
+    fn writes_local_uvs_for_unpacked_failed_island() {
+        let input = MeshAsset::new(Mesh::new(
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+            ],
+            vec![Face([0, 1, 2]), Face([1, 3, 2])],
+        ));
+        let charts = vec![
+            Chart::new(0, ChartKind::NeuralCandidate, vec![0]),
+            Chart::new(1, ChartKind::NeuralCandidate, vec![1]),
+        ];
+        let pack = AtlasPack {
+            islands: vec![PackedIsland {
+                id: 0,
+                offset: Vec2::new(0.0, 0.0),
+                size: Vec2::new(0.5, 0.5),
+                rotated: false,
+            }],
+            failed_islands: vec![1],
+            atlas_width: 1.0,
+            atlas_height: 1.0,
+            occupancy: 0.25,
+        };
+
+        let (output, report) = build_packed_atlas_with_report(&input, &charts, &pack);
+        let metrics =
+            UvMetrics::evaluate_loop_uvs(&output.face_texcoords, &output.texcoords, 1.0e-12);
+
+        assert_eq!(report.projection_failed_charts, 1);
+        assert_eq!(report.per_face_fallback_charts, 1);
+        assert_eq!(report.skipped_charts, 0);
+        assert_eq!(report.written_faces, 2);
+        assert!(metrics.is_locally_valid());
+    }
+
+    #[test]
     fn neural_native_solver_produces_valid_chart_uvs() {
         let input = MeshAsset::new(Mesh::new(
             vec![
@@ -1554,6 +2724,35 @@ mod tests {
     }
 
     #[test]
+    fn paper_native_siren_path_produces_valid_chart_uvs() {
+        let input = MeshAsset::new(Mesh::new(
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+            ],
+            vec![Face([0, 1, 2]), Face([1, 3, 2])],
+        ));
+        let chart = Chart::new(0, ChartKind::NeuralCandidate, vec![0, 1]);
+        let island = PackedIsland {
+            id: 0,
+            offset: Vec2::new(0.0, 0.0),
+            size: Vec2::new(1.0, 1.0),
+            rotated: false,
+        };
+        let target_uvs = harmonic_chart_uvs(&input, &chart, &island).expect("harmonic target");
+
+        let fitted =
+            fit_paper_siren_chart_uvs(&input, &chart, &target_uvs).expect("paper native fit");
+
+        assert!(chart_uvs_are_valid(&input, &chart, &fitted.uvs));
+        assert!(chart_stable_dirichlet_energy(&input, &chart, &fitted.uvs)
+            .expect("finite energy")
+            .is_finite());
+    }
+
+    #[test]
     fn neural_samples_include_laplacian_features_when_available() {
         let input = MeshAsset::new(Mesh::new(
             vec![
@@ -1571,9 +2770,12 @@ mod tests {
             (3, Vec2::new(1.0, 1.0)),
         ]);
 
-        let samples = normalized_chart_samples(&input, &target_uvs).expect("samples");
+        let chart = Chart::new(0, ChartKind::NeuralCandidate, vec![0, 1]);
+        let samples = normalized_chart_samples(&input, &chart, &target_uvs).expect("samples");
         assert_eq!(samples.len(), 4);
-        assert!(samples.iter().all(|sample| sample.input.len() > 3));
+        assert!(samples
+            .iter()
+            .all(|sample| sample.input.len() == PAPER_NATIVE_INPUT_DIM));
         assert!(samples
             .iter()
             .flat_map(|sample| sample.input.iter())

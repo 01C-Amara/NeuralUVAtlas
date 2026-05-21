@@ -270,8 +270,16 @@ impl PackValidationReport {
 
 impl AtlasPack {
     pub fn validate(&self) -> PackValidationReport {
+        self.validate_with_source_islands(&[])
+    }
+
+    pub fn validate_with_source_islands(&self, source_islands: &[Island]) -> PackValidationReport {
         let mut overlapping_pairs = 0;
         let mut out_of_bounds_islands = 0;
+        let source_by_id = source_islands
+            .iter()
+            .map(|island| (island.id, island))
+            .collect::<std::collections::HashMap<_, _>>();
 
         for (index, island) in self.islands.iter().enumerate() {
             if island.offset.x < 0.0
@@ -283,7 +291,9 @@ impl AtlasPack {
             }
 
             for other in self.islands.iter().skip(index + 1) {
-                if islands_overlap(island, other) {
+                let source = source_by_id.get(&island.id).copied();
+                let other_source = source_by_id.get(&other.id).copied();
+                if islands_overlap_with_sources(island, source, other, other_source) {
                     overlapping_pairs += 1;
                 }
             }
@@ -742,6 +752,151 @@ fn islands_overlap(a: &PackedIsland, b: &PackedIsland) -> bool {
     a_min_x < b_max_x && a_max_x > b_min_x && a_min_y < b_max_y && a_max_y > b_min_y
 }
 
+fn islands_overlap_with_sources(
+    a: &PackedIsland,
+    source_a: Option<&Island>,
+    b: &PackedIsland,
+    source_b: Option<&Island>,
+) -> bool {
+    if !islands_overlap(a, b) {
+        return false;
+    }
+
+    let Some(poly_a) = source_a.and_then(|source| packed_outline(source, a)) else {
+        return true;
+    };
+    let Some(poly_b) = source_b.and_then(|source| packed_outline(source, b)) else {
+        return true;
+    };
+    polygons_overlap_area(&poly_a, &poly_b)
+}
+
+fn packed_outline(source: &Island, packed: &PackedIsland) -> Option<Vec<Vec2>> {
+    let outline = source.outline.as_ref()?;
+    let bounds = PolygonBounds::from_outline(outline)?;
+    let width = bounds.width();
+    let height = bounds.height();
+    if width <= f64::EPSILON || height <= f64::EPSILON {
+        return None;
+    }
+
+    Some(
+        outline
+            .iter()
+            .map(|point| {
+                let local = Vec2::new(point.x - bounds.min.x, point.y - bounds.min.y);
+                let normalized = Vec2::new(local.x / width, local.y / height);
+                if packed.rotated {
+                    Vec2::new(
+                        packed.offset.x + normalized.y * packed.size.x,
+                        packed.offset.y + (1.0 - normalized.x) * packed.size.y,
+                    )
+                } else {
+                    Vec2::new(
+                        packed.offset.x + normalized.x * packed.size.x,
+                        packed.offset.y + normalized.y * packed.size.y,
+                    )
+                }
+            })
+            .collect(),
+    )
+}
+
+fn polygons_overlap_area(a: &[Vec2], b: &[Vec2]) -> bool {
+    if a.len() < 3 || b.len() < 3 {
+        return false;
+    }
+
+    for index_a in 0..a.len() {
+        let a0 = a[index_a];
+        let a1 = a[(index_a + 1) % a.len()];
+        for index_b in 0..b.len() {
+            let b0 = b[index_b];
+            let b1 = b[(index_b + 1) % b.len()];
+            if segments_cross_properly(a0, a1, b0, b1) {
+                return true;
+            }
+        }
+    }
+
+    polygon_centroid(a).is_some_and(|point| point_in_polygon_strict(point, b))
+        || polygon_centroid(b).is_some_and(|point| point_in_polygon_strict(point, a))
+        || a.iter().any(|&point| point_in_polygon_strict(point, b))
+        || b.iter().any(|&point| point_in_polygon_strict(point, a))
+}
+
+fn polygon_centroid(poly: &[Vec2]) -> Option<Vec2> {
+    let mut twice_area = 0.0;
+    let mut cx = 0.0;
+    let mut cy = 0.0;
+    for index in 0..poly.len() {
+        let a = poly[index];
+        let b = poly[(index + 1) % poly.len()];
+        let cross = a.x * b.y - b.x * a.y;
+        twice_area += cross;
+        cx += (a.x + b.x) * cross;
+        cy += (a.y + b.y) * cross;
+    }
+    if twice_area.abs() <= f64::EPSILON {
+        return None;
+    }
+    Some(Vec2::new(cx / (3.0 * twice_area), cy / (3.0 * twice_area)))
+}
+
+fn point_in_polygon_strict(point: Vec2, poly: &[Vec2]) -> bool {
+    if point_on_polygon_boundary(point, poly) {
+        return false;
+    }
+
+    let mut inside = false;
+    for index in 0..poly.len() {
+        let a = poly[index];
+        let b = poly[(index + 1) % poly.len()];
+        let crosses = (a.y > point.y) != (b.y > point.y);
+        if crosses {
+            let x_at_y = (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x;
+            if point.x < x_at_y {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+fn point_on_polygon_boundary(point: Vec2, poly: &[Vec2]) -> bool {
+    poly.iter()
+        .zip(poly.iter().cycle().skip(1))
+        .take(poly.len())
+        .any(|(&a, &b)| point_on_segment(point, a, b))
+}
+
+fn point_on_segment(point: Vec2, a: Vec2, b: Vec2) -> bool {
+    const EPS: f64 = 1.0e-10;
+    let ab = Vec2::new(b.x - a.x, b.y - a.y);
+    let ap = Vec2::new(point.x - a.x, point.y - a.y);
+    let cross = ab.x * ap.y - ab.y * ap.x;
+    if cross.abs() > EPS {
+        return false;
+    }
+    let dot = ap.x * ab.x + ap.y * ab.y;
+    dot >= -EPS && dot <= ab.x * ab.x + ab.y * ab.y + EPS
+}
+
+fn segments_cross_properly(a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2) -> bool {
+    const EPS: f64 = 1.0e-10;
+    let o1 = orient(a0, a1, b0);
+    let o2 = orient(a0, a1, b1);
+    let o3 = orient(b0, b1, a0);
+    let o4 = orient(b0, b1, a1);
+
+    ((o1 > EPS && o2 < -EPS) || (o1 < -EPS && o2 > EPS))
+        && ((o3 > EPS && o4 < -EPS) || (o3 < -EPS && o4 > EPS))
+}
+
+fn orient(a: Vec2, b: Vec2, c: Vec2) -> f64 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -805,6 +960,201 @@ mod tests {
         let validation = pack.validate();
         assert_eq!(validation.overlapping_pairs, 1);
         assert!(!validation.is_valid());
+    }
+
+    #[test]
+    fn polygon_validation_allows_overlapping_bounds_without_polygon_overlap() {
+        let lower_left = Island::from_polygon(
+            0,
+            &[
+                Vec2::new(0.0, 0.0),
+                Vec2::new(1.0, 0.0),
+                Vec2::new(0.0, 1.0),
+            ],
+        )
+        .expect("valid polygon");
+        let upper_right = Island::from_polygon(
+            1,
+            &[
+                Vec2::new(1.0, 1.0),
+                Vec2::new(1.0, 0.0),
+                Vec2::new(0.0, 1.0),
+            ],
+        )
+        .expect("valid polygon");
+        let pack = AtlasPack {
+            islands: vec![
+                PackedIsland {
+                    id: 0,
+                    offset: Vec2::new(0.0, 0.0),
+                    size: Vec2::new(1.0, 1.0),
+                    rotated: false,
+                },
+                PackedIsland {
+                    id: 1,
+                    offset: Vec2::new(0.0, 0.0),
+                    size: Vec2::new(1.0, 1.0),
+                    rotated: false,
+                },
+            ],
+            failed_islands: Vec::new(),
+            atlas_width: 1.0,
+            atlas_height: 1.0,
+            occupancy: 1.0,
+        };
+
+        assert_eq!(pack.validate().overlapping_pairs, 1);
+        assert_eq!(
+            pack.validate_with_source_islands(&[lower_left, upper_right])
+                .overlapping_pairs,
+            0
+        );
+    }
+
+    #[test]
+    fn polygon_validation_detects_area_overlap() {
+        let a = Island::from_polygon(
+            0,
+            &[
+                Vec2::new(0.0, 0.0),
+                Vec2::new(1.0, 0.0),
+                Vec2::new(0.0, 1.0),
+            ],
+        )
+        .expect("valid polygon");
+        let b = Island::from_polygon(
+            1,
+            &[
+                Vec2::new(0.0, 0.0),
+                Vec2::new(1.0, 0.0),
+                Vec2::new(0.0, 1.0),
+            ],
+        )
+        .expect("valid polygon");
+        let pack = AtlasPack {
+            islands: vec![
+                PackedIsland {
+                    id: 0,
+                    offset: Vec2::new(0.0, 0.0),
+                    size: Vec2::new(1.0, 1.0),
+                    rotated: false,
+                },
+                PackedIsland {
+                    id: 1,
+                    offset: Vec2::new(0.25, 0.25),
+                    size: Vec2::new(1.0, 1.0),
+                    rotated: false,
+                },
+            ],
+            failed_islands: Vec::new(),
+            atlas_width: 2.0,
+            atlas_height: 2.0,
+            occupancy: 1.0,
+        };
+
+        assert_eq!(
+            pack.validate_with_source_islands(&[a, b]).overlapping_pairs,
+            1
+        );
+    }
+
+    #[test]
+    fn polygon_validation_allows_edge_touching() {
+        let square_a = Island::from_polygon(
+            0,
+            &[
+                Vec2::new(0.0, 0.0),
+                Vec2::new(1.0, 0.0),
+                Vec2::new(1.0, 1.0),
+                Vec2::new(0.0, 1.0),
+            ],
+        )
+        .expect("valid polygon");
+        let square_b = Island::from_polygon(
+            1,
+            &[
+                Vec2::new(0.0, 0.0),
+                Vec2::new(1.0, 0.0),
+                Vec2::new(1.0, 1.0),
+                Vec2::new(0.0, 1.0),
+            ],
+        )
+        .expect("valid polygon");
+        let pack = AtlasPack {
+            islands: vec![
+                PackedIsland {
+                    id: 0,
+                    offset: Vec2::new(0.0, 0.0),
+                    size: Vec2::new(0.5, 0.5),
+                    rotated: false,
+                },
+                PackedIsland {
+                    id: 1,
+                    offset: Vec2::new(0.5, 0.0),
+                    size: Vec2::new(0.5, 0.5),
+                    rotated: false,
+                },
+            ],
+            failed_islands: Vec::new(),
+            atlas_width: 1.0,
+            atlas_height: 1.0,
+            occupancy: 0.5,
+        };
+
+        assert_eq!(
+            pack.validate_with_source_islands(&[square_a, square_b])
+                .overlapping_pairs,
+            0
+        );
+    }
+
+    #[test]
+    fn polygon_validation_handles_rotated_outlines() {
+        let a = Island::from_polygon(
+            0,
+            &[
+                Vec2::new(0.0, 0.0),
+                Vec2::new(1.0, 0.0),
+                Vec2::new(1.0, 0.2),
+                Vec2::new(0.0, 0.2),
+            ],
+        )
+        .expect("valid polygon");
+        let b = Island::from_polygon(
+            1,
+            &[
+                Vec2::new(0.0, 0.0),
+                Vec2::new(1.0, 0.0),
+                Vec2::new(1.0, 0.2),
+                Vec2::new(0.0, 0.2),
+            ],
+        )
+        .expect("valid polygon");
+        let pack = AtlasPack {
+            islands: vec![
+                PackedIsland {
+                    id: 0,
+                    offset: Vec2::new(0.0, 0.0),
+                    size: Vec2::new(0.2, 1.0),
+                    rotated: true,
+                },
+                PackedIsland {
+                    id: 1,
+                    offset: Vec2::new(0.1, 0.4),
+                    size: Vec2::new(1.0, 0.2),
+                    rotated: false,
+                },
+            ],
+            failed_islands: Vec::new(),
+            atlas_width: 2.0,
+            atlas_height: 2.0,
+            occupancy: 1.0,
+        };
+
+        assert_eq!(
+            pack.validate_with_source_islands(&[a, b]).overlapping_pairs,
+            1
+        );
     }
 
     #[test]

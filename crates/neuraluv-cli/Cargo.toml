@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["cuda"]
+cuda = ["neuraluv-core/cuda"]
+
 [[bin]]
 name = "neuraluv"
 path = "src/main.rs"
