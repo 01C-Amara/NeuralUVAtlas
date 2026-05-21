@@ -15,10 +15,10 @@ UV validation and final coverage checks pass.
 
 ## Relationship To The Paper
 
-- `paper/` is a curated PyTorch snapshot for the fixed-chart neural solver,
-  compact-chart experiments, Thingi10K probes, NTK--LBO diagnostics, paper
-  figures, and `main.tex` builds. It intentionally excludes raw datasets and
-  bulky generated experiment folders.
+- `paper/` is a curated code-only PyTorch snapshot for the fixed-chart neural
+  solver, compact-chart experiments, Thingi10K probes, NTK--LBO diagnostics,
+  and figure-generation scripts. It intentionally excludes raw datasets, cached
+  generated results, copied paper figures, and LaTeX manuscript sources.
 - `crates/` contains the native atlas-construction implementation used for
   validation-first routing, fallback coverage, packing, GLB/OBJ export, and
   machine-readable reports.
@@ -45,8 +45,7 @@ PyTorch paper reproducibility smoke check:
 cd paper
 python -m pip install -r requirements.txt
 python scripts/run_manuscript_results.py --help
-python scripts/run_manuscript_results.py --mode tables-from-cache
-latexmk -pdf -interaction=nonstopmode main.tex
+python -m compileall -q src scripts experiments/critique_response
 ```
 
 For the full paper workflow, dataset setup, baselines, and figure regeneration,
@@ -112,8 +111,8 @@ cargo run -q -p neuraluv-cli -- export-glb /tmp/simple_atlas.obj /tmp/simple_atl
 ## Visual Sanity Checks
 
 The README includes a small subset of paper visuals so reviewers can quickly see
-the atlas flow and diagnostics. The full paper figures used by `main.tex` live
-under `paper/figures/cvpr_panels/`.
+the atlas flow and diagnostics. These images are curated documentation assets;
+the `paper/` snapshot itself remains code-only.
 
 | Validation-first atlas construction |
 |---|
@@ -458,7 +457,7 @@ include/
 docs/
   artifact_strategy.md
   paper_reproducibility.md
-paper/                   PyTorch paper implementation, cached manuscript tables, and figures
+paper/                   Code-only PyTorch paper implementation and experiment scripts
 fixtures/
   simple_quad.obj
   non_manifold_fragment.obj

@@ -2,9 +2,9 @@
 
 This artifact has two complementary parts in one repository. The Rust crates are
 the atlas construction and validation layer. The `paper/` directory is the
-curated PyTorch research implementation used for the fixed-chart neural solver,
-compact experiments, NTK--LBO diagnostics, figures, cached manuscript tables,
-and `main.tex` paper build.
+curated code-only PyTorch research implementation used for the fixed-chart
+neural solver, compact experiments, NTK--LBO diagnostics, and figure-generation
+scripts.
 
 ## Layout
 
@@ -15,9 +15,10 @@ NeuralUVAtlas/
   docs/            Artifact documentation
 ```
 
-The `paper/` snapshot intentionally excludes raw datasets and bulky generated
-experiment folders. It includes source code, requirements, cached manuscript
-tables, paper figures, and LaTeX sources needed for a lightweight review build.
+The `paper/` snapshot intentionally excludes raw datasets, bulky generated
+experiment folders, copied paper figures, cached result artifacts, and LaTeX
+manuscript sources. It is meant to provide the code needed to regenerate results
+when the external datasets and optional baselines are available.
 
 ## Python Environment
 
@@ -43,12 +44,10 @@ Hugging Face dataset access.
 
 ```bash
 python scripts/run_manuscript_results.py --help
-python scripts/run_manuscript_results.py --mode tables-from-cache
-latexmk -pdf -interaction=nonstopmode main.tex
+python -m compileall -q src scripts experiments/critique_response
 ```
 
-If the cached experiment outputs are not present, regenerate a compact smoke run
-with fewer iterations:
+Regenerate a compact smoke run with fewer iterations after downloading the small benchmark meshes:
 
 ```bash
 python scripts/download_meshes.py
@@ -69,12 +68,6 @@ python scripts/run_manuscript_results.py \
   python scripts/run_manuscript_results.py --mode all \
     --meshes hand bob camel \
     --ablation-meshes hand bob camel
-  ```
-
-- Review bundle and final PDF source package:
-
-  ```bash
-  python scripts/create_review_bundle.py
   ```
 
 - NTK--LBO subspace study:
@@ -142,12 +135,12 @@ cargo run -q -p neuraluv-cli -- unwrap fixtures/simple_quad.obj \
 
 ## Result Locations
 
-PyTorch experiment outputs are written under
-`paper/experiments/` and figures under
-`paper/figures/`. Rust atlas reports are emitted as JSON
-from `neuraluv-cli --json` or with `--report PATH`.
+PyTorch experiment outputs are written under `paper/experiments/` by the
+corresponding scripts; generated outputs are not committed by default. Rust
+atlas reports are emitted as JSON from `neuraluv-cli --json` or with
+`--report PATH`.
 
-For CVPR review, the minimal reproducibility path is: Rust tests and fixture
-smokes from the root README, PyTorch `tables-from-cache`, and a clean `latexmk`
-build of `main.tex`. Longer runs reproduce the extended benchmarks when the
-external datasets and baseline solvers are available.
+For CVPR review, the minimal reproducibility path in this repository is: Rust
+tests and fixture smokes from the root README, PyTorch script help/syntax checks,
+and the Rust-to-PyTorch adapter smoke. Longer runs reproduce the extended
+benchmarks when the external datasets and baseline solvers are available.
