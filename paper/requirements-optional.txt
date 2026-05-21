@@ -1,0 +1,27 @@
+# Optional acceleration, baselines, and notebooks.
+#
+# These packages are not required for the neural solver or manuscript table
+# generation. Some of them may not provide wheels on every architecture
+# (notably aarch64), so install them only when you need the corresponding
+# feature.
+
+# Faster/more robust Laplace-Beltrami construction. src/spectral.py falls back
+# to a built-in cotangent Laplacian if this is unavailable.
+robust-laplacian>=1.0.0
+
+# Classical parameterization baselines: LSCM, ARAP, SLIM.
+libigl>=2.5.0
+
+# Atlas-generation baseline. Metrics are skipped unless a seam-split adapter is
+# added, but runtime can be reported when installed.
+xatlas>=0.0.9
+
+# Interactive visualization / notebooks.
+polyscope>=2.2.0
+tensorboard>=2.15.0
+jupyterlab>=4.0.0
+ipywidgets>=8.1.0
+
+# Generated-mesh pilot data from Hugging Face.
+datasets>=2.18.0
+huggingface-hub>=0.23.0

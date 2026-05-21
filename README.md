@@ -6,33 +6,26 @@ Unwrapping*. It provides deterministic mesh loading, repair, chart routing,
 fallback coverage, packing, validation, JSON reporting, and C FFI bindings for
 the large-scale atlas checks reported in the paper.
 
-This repository is intended to be used as a unified artifact together with the
-neighboring PyTorch paper repository. The Rust crates provide deterministic
-atlas assembly, routing, packing, validation, and FFI; the PyTorch repository
-provides the high-fidelity neural chart solver, manuscript experiments, NTK
-diagnostics, figure generation, and paper build scripts. Every chart result is
-treated as untrusted until loop-level UV validation and final coverage checks
-pass.
+This repository is a unified artifact. The Rust crates provide deterministic
+atlas assembly, routing, packing, validation, and FFI. The `paper/` directory
+contains the PyTorch research implementation used for the high-fidelity neural
+chart solver, manuscript experiments, NTK diagnostics, figure generation, and
+paper build scripts. Every chart result is treated as untrusted until loop-level
+UV validation and final coverage checks pass.
 
 ## Relationship To The Paper
 
-- `NeuralUVReparameterization` studies the fixed-chart neural solver and reports
-  the compact-chart, Thingi10K, NTK--LBO, and baseline comparisons.
-- `NeuralUVAtlas` contains the native atlas-construction implementation used for
+- `paper/` is a curated PyTorch snapshot for the fixed-chart neural solver,
+  compact-chart experiments, Thingi10K probes, NTK--LBO diagnostics, paper
+  figures, and `main.tex` builds. It intentionally excludes raw datasets and
+  bulky generated experiment folders.
+- `crates/` contains the native atlas-construction implementation used for
   validation-first routing, fallback coverage, packing, GLB/OBJ export, and
   machine-readable reports.
 - The native `paper-native` backend is a bounded Rust port of the paper solver
-  used for atlas checks. The full PyTorch experiments remain the source of the
-  paper tables and diagnostics; the Rust CLI can call them through the
-  `paper-neural` adapter when a full neural chart solve is desired.
-
-Expected checkout layout:
-
-```text
-workspace/
-  NeuralUVAtlas/
-  NeuralUVReparameterization/
-```
+  used for atlas checks. The full PyTorch experiments in `paper/` remain the
+  source of the paper tables and diagnostics; the Rust CLI can call them through
+  the `paper-neural` adapter when a full neural chart solve is desired.
 
 ## Unified Artifact Checklist
 
@@ -49,7 +42,7 @@ cargo build -p neuraluv-ffi --release
 PyTorch paper reproducibility smoke check:
 
 ```bash
-cd ../NeuralUVReparameterization
+cd paper
 python -m pip install -r requirements.txt
 python scripts/run_manuscript_results.py --help
 python scripts/run_manuscript_results.py --mode tables-from-cache
@@ -118,11 +111,29 @@ cargo run -q -p neuraluv-cli -- export-glb /tmp/simple_atlas.obj /tmp/simple_atl
 
 ## Visual Sanity Checks
 
-The artifact includes lightweight scripts for rendering a checkered surface view
-and a UV-layout plate from any generated OBJ. These outputs are intentionally
-not committed by default, so the repository stays source-focused and does not
-accumulate generated image assets. Regenerate them locally after changing
-packing or writeback:
+The README includes a small subset of paper visuals so reviewers can quickly see
+the atlas flow and diagnostics. The full paper figures used by `main.tex` live
+under `paper/figures/cvpr_panels/`.
+
+| Validation-first atlas construction |
+|---|
+| ![Validation-first atlas construction](docs/assets/paper_system_pipeline.png) |
+
+| Compact chart diagnostics |
+|---|
+| ![Compact checkerboard comparison](docs/assets/paper_checkerboard_compact.png) |
+
+| NTK--LBO diagnostic |
+|---|
+| ![NTK LBO alignment curves](docs/assets/paper_ntk_alignment.png) |
+
+| Generated-mesh fallback example |
+|---|
+| ![Amara fallback example](docs/assets/paper_amara_fallback.png) |
+
+The artifact also includes lightweight scripts for rendering a checkered surface
+view and a UV-layout plate from any generated OBJ. Regenerate local diagnostics
+after changing packing or writeback:
 
 ```bash
 ./target/release/neuraluv unwrap input.glb \
@@ -350,7 +361,7 @@ Repeated `--external-arg VALUE` entries are forwarded before `--input` and
 `--output`. The intended adapter is:
 
 ```bash
-../NeuralUVReparameterization/scripts/paper_neural_solver_adapter.py
+paper/scripts/paper_neural_solver_adapter.py
 ```
 
 Example:
@@ -359,7 +370,7 @@ Example:
 cargo run -q -p neuraluv-cli -- unwrap fixtures/simple_quad.obj \
   --out /tmp/paper_neural.obj \
   --solver paper-neural \
-  --paper-runner ../NeuralUVReparameterization/scripts/paper_neural_solver_adapter.py \
+  --paper-runner paper/scripts/paper_neural_solver_adapter.py \
   --external-arg --iterations --external-arg 500 \
   --external-arg --device --external-arg cuda \
   --strict --json
@@ -426,7 +437,7 @@ Run the optional Python-adapter parity hook when the paper repository is
 available:
 
 ```bash
-NEURALUV_PAPER_ADAPTER=../NeuralUVReparameterization/scripts/paper_neural_solver_adapter.py \
+NEURALUV_PAPER_ADAPTER=paper/scripts/paper_neural_solver_adapter.py \
   cargo test -p neuraluv-core native_paper_solver_matches_python_adapter_validity_when_available
 ```
 
@@ -447,6 +458,7 @@ include/
 docs/
   artifact_strategy.md
   paper_reproducibility.md
+paper/                   PyTorch paper implementation, cached manuscript tables, and figures
 fixtures/
   simple_quad.obj
   non_manifold_fragment.obj
@@ -516,7 +528,7 @@ PyTorch reproducibility code:
 cargo run -q -p neuraluv-cli -- unwrap fixtures/simple_quad.obj \
   --out /tmp/paper_neural.obj \
   --solver paper-neural \
-  --paper-runner ../NeuralUVReparameterization/scripts/paper_neural_solver_adapter.py \
+  --paper-runner paper/scripts/paper_neural_solver_adapter.py \
   --external-arg --iterations --external-arg 500 \
   --external-arg --device --external-arg cpu \
   --strict --json
@@ -525,15 +537,3 @@ cargo run -q -p neuraluv-cli -- unwrap fixtures/simple_quad.obj \
 The native `neural-native`/`paper-native` backend is the Rust port used by the
 large-scale atlas checks; it keeps validation and fallback behavior around the
 neural solve so invalid neural outputs do not enter the final atlas silently.
-
-## Design Principles
-
-- Prefer native Rust for long-lived atlas state, validation, reports, and
-  deterministic geometry bookkeeping.
-- Keep optional C++ kernels behind narrow interfaces if they clearly outperform
-  native code for repair, cutting, or packing.
-- Treat every solver output as untrusted until loop-level UV validation and
-  geometry-aware distortion metrics pass.
-- Preserve full coverage through explicit fallback instead of silently dropping
-  faces.
-- Keep machine-readable reports stable enough for CI and batch asset experiments.

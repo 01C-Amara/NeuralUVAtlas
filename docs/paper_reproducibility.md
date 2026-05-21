@@ -1,25 +1,28 @@
 # Paper Reproducibility
 
-This artifact has two complementary parts. `NeuralUVAtlas` is the Rust atlas
-construction and validation layer. `NeuralUVReparameterization` is the PyTorch
-research implementation used for the fixed-chart neural solver, compact
-experiments, NTK--LBO diagnostics, figures, and `main.tex` paper build.
+This artifact has two complementary parts in one repository. The Rust crates are
+the atlas construction and validation layer. The `paper/` directory is the
+curated PyTorch research implementation used for the fixed-chart neural solver,
+compact experiments, NTK--LBO diagnostics, figures, cached manuscript tables,
+and `main.tex` paper build.
 
-## Expected Layout
-
-Keep the repositories as siblings so adapter paths in the README work without
-extra configuration:
+## Layout
 
 ```text
-workspace/
-  NeuralUVAtlas/
-  NeuralUVReparameterization/
+NeuralUVAtlas/
+  crates/          Rust atlas implementation
+  paper/           PyTorch paper implementation and reproducibility snapshot
+  docs/            Artifact documentation
 ```
+
+The `paper/` snapshot intentionally excludes raw datasets and bulky generated
+experiment folders. It includes source code, requirements, cached manuscript
+tables, paper figures, and LaTeX sources needed for a lightweight review build.
 
 ## Python Environment
 
 ```bash
-cd ../NeuralUVReparameterization
+cd paper
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
@@ -116,7 +119,7 @@ the PyTorch repository for dataset selection and paper-side summaries, and the
 Rust repository for the atlas CLI:
 
 ```bash
-cd ../NeuralUVReparameterization
+cd paper
 python scripts/download_amara_spatial_sample.py
 python scripts/run_raw_mesh_pipeline.py --help
 python scripts/summarize_amara_results.py --help
@@ -127,11 +130,11 @@ The Rust CLI can also call the PyTorch solver directly through the external
 adapter:
 
 ```bash
-cd ../NeuralUVAtlas
+cd ..
 cargo run -q -p neuraluv-cli -- unwrap fixtures/simple_quad.obj \
   --out /tmp/paper_neural.obj \
   --solver paper-neural \
-  --paper-runner ../NeuralUVReparameterization/scripts/paper_neural_solver_adapter.py \
+  --paper-runner paper/scripts/paper_neural_solver_adapter.py \
   --external-arg --iterations --external-arg 500 \
   --external-arg --device --external-arg cpu \
   --strict --json
@@ -140,8 +143,8 @@ cargo run -q -p neuraluv-cli -- unwrap fixtures/simple_quad.obj \
 ## Result Locations
 
 PyTorch experiment outputs are written under
-`../NeuralUVReparameterization/experiments/` and figures under
-`../NeuralUVReparameterization/figures/`. Rust atlas reports are emitted as JSON
+`paper/experiments/` and figures under
+`paper/figures/`. Rust atlas reports are emitted as JSON
 from `neuraluv-cli --json` or with `--report PATH`.
 
 For CVPR review, the minimal reproducibility path is: Rust tests and fixture

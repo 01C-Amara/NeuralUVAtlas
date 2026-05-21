@@ -1,0 +1,6 @@
+{
+  "mesh": "camel",
+  "samples": 256,
+  "k": 16,
+  "diagonal_dominance": 0.06089828059643107
+}

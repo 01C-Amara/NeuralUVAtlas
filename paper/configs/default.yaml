@@ -1,0 +1,63 @@
+# Neural UV Reparameterization default configuration
+
+mesh:
+  path: null
+  normalize: true
+  require_disk: true
+
+spectral:
+  k: 16
+  normalize: true
+
+model:
+  hidden_dim: 256
+  num_layers: 5
+  omega_0: 15.0
+  output_dim: 2
+
+warmup:
+  target: tutte
+  mode: pretrain
+  weight: 1.0
+  fit_output_layer: false
+  residual_target: true
+
+loss:
+  reduction: area_mean
+  stable: true
+  epsilon_j: 1.0e-4
+
+optimization:
+  num_iterations: 5000
+  lr: 5.0e-4
+  lr_min: 1.0e-6
+  warmup_iterations: 200
+  alpha_0: 10.0
+  alpha_min: 0.1
+  alpha_decay_rate: 5.0
+  epsilon: 1.0e-3
+  reject_flips: true
+  backtrack_factor: 0.5
+  min_lr: 1.0e-8
+  max_grad_norm: 1.0
+  early_stop:
+    enabled: false
+    monitor: E_SD
+    min_iterations: 750
+    patience: 100
+    rel_delta: 1.0e-4
+    check_every: 50
+    require_valid: true
+
+logging:
+  log_interval: 50
+  save_interval: 500
+  output_dir: experiments/outputs
+  log_dir: experiments/logs
+  variant: null
+
+visualization:
+  checkerboard_resolution: 16
+  colormap: viridis
+  save_figures: true
+  figure_dir: figures
