@@ -1,10 +1,32 @@
 # NeuralUVAtlas
 
+> Validation-first UV atlas construction: a robust neural chart solver wrapped
+> in deterministic repair, routing, fallback coverage, packing, and loop-level
+> UV validation — so no invalid chart ever silently enters the final atlas.
+
+![NeuralUVAtlas — mesh to neural UV atlas](docs/assets/hero.png)
+
 `NeuralUVAtlas` is the Rust atlas-construction artifact accompanying
 *Continuous Neural Reparameterization as a Deep Geometric Prior for UV
 Unwrapping*. It provides deterministic mesh loading, repair, chart routing,
 fallback coverage, packing, validation, JSON reporting, and C FFI bindings for
 the large-scale atlas checks reported in the paper.
+
+### Why local validity matters
+
+A single flipped UV triangle can corrupt downstream texture baking or force
+manual repair. The neural chart solver targets foldover-free maps, and the
+atlas builder treats every chart as untrusted until loop-level UV validation
+and coverage checks pass.
+
+![Why robust UVs matter](docs/assets/why_robust_uvs.png)
+
+### End-to-end result
+
+A generated mesh is repaired, charted, solved, and packed into a validated
+atlas; a checkerboard transfer through the result is foldover-free.
+
+![Generated mesh to packed neural atlas to foldover-free checkerboard](docs/assets/paper_teaser.png)
 
 This repository is a unified artifact. The Rust crates provide deterministic
 atlas assembly, routing, packing, validation, and FFI. The `paper/` directory
@@ -54,7 +76,8 @@ see [docs/paper_reproducibility.md](docs/paper_reproducibility.md).
 ## Quick Start
 
 ```bash
-cd /projects/sadegh/NeuralUVAtlas
+git clone https://github.com/01C-Amara/NeuralUVAtlas.git
+cd NeuralUVAtlas
 cargo build -p neuraluv-cli
 cargo test
 ```
@@ -108,9 +131,9 @@ cargo run -q -p neuraluv-cli -- export-glb /tmp/simple_atlas.obj /tmp/simple_atl
 - Emits JSON reports suitable for CI and batch asset experiments.
 - Provides a C ABI through `neuraluv-ffi`.
 
-## Visual Sanity Checks
+## Visual Overview
 
-The README includes a small subset of paper visuals so reviewers can quickly see
+The README includes a small subset of paper visuals so readers can quickly see
 the atlas flow and diagnostics. These images are curated documentation assets;
 the `paper/` snapshot itself remains code-only.
 
@@ -126,9 +149,9 @@ the `paper/` snapshot itself remains code-only.
 |---|
 | ![NTK LBO alignment curves](docs/assets/paper_ntk_alignment.png) |
 
-| Generated-mesh fallback example |
+| Generated-mesh routing and fallback limitation |
 |---|
-| ![Amara fallback example](docs/assets/paper_amara_fallback.png) |
+| ![Surface routing, packed atlas, and tiny fallback islands](docs/assets/paper_amara_fallback.png) |
 
 The artifact also includes lightweight scripts for rendering a checkered surface
 view and a UV-layout plate from any generated OBJ. Regenerate local diagnostics
@@ -156,7 +179,7 @@ Prerequisites:
   when using the optional `paper-neural` external adapter.
 
 ```bash
-cd /projects/sadegh/NeuralUVAtlas
+cd NeuralUVAtlas
 cargo build
 cargo test
 cargo build -p neuraluv-ffi --release
@@ -536,3 +559,21 @@ cargo run -q -p neuraluv-cli -- unwrap fixtures/simple_quad.obj \
 The native `neural-native`/`paper-native` backend is the Rust port used by the
 large-scale atlas checks; it keeps validation and fallback behavior around the
 neural solve so invalid neural outputs do not enter the final atlas silently.
+
+## Citation
+
+If you use this code, please cite:
+
+```bibtex
+@misc{salehi2026neuraluv,
+  title  = {Continuous Neural Reparameterization as a Deep Geometric Prior
+            for UV Unwrapping},
+  author = {Salehi, Mohammad Sadegh},
+  year   = {2026}
+}
+```
+
+## License
+
+Dual-licensed under either [MIT](LICENSE-MIT) or
+[Apache-2.0](LICENSE-APACHE) at your option.
