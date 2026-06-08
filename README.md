@@ -504,17 +504,15 @@ The main core modules are:
 - `atlas`: solver dispatch, chart UV generation, fallback writeback.
 - `pipeline`: atlas planning, coverage accounting, and pack generation.
 
-## Current Limitations And Future Updates
+## Limitations and Future Work
 
-The native atlas path supports batch artifact runs: load, repair simple
-defects, chart, solve, pack, write OBJ, `.gltf`, and GLB, validate, and emit
-JSON. Recent release-mode smoke tests on a local 284k-face generated GLB ran in
-2.27 seconds for `auto --repair --strict` and 6.81 seconds for bounded
-`paper-native --repair --strict`, both with full coverage and zero flipped UV
-triangles. These numbers describe the bounded validation path, not exhaustive
-neural optimization on every chart.
+The native atlas path runs end to end for batch artifact generation: load,
+repair simple defects, chart, solve, pack, write OBJ/`.gltf`/GLB, validate, and
+emit JSON. This is the bounded validation path; it does not run exhaustive
+neural optimization on every chart. For full neural solves, use the PyTorch
+code in `paper/` or the `paper-neural` adapter.
 
-Future updates are concentrated in quality and scale:
+Future work is concentrated in quality and scale:
 
 - **Seam-network optimization.** Current closed-mesh seam placement uses a
   deterministic geometry-aware heuristic. Future work should add multi-edge seam
@@ -575,5 +573,4 @@ If you use this code, please cite:
 
 ## License
 
-Dual-licensed under either [MIT](LICENSE-MIT) or
-[Apache-2.0](LICENSE-APACHE) at your option.
+Released under the [MIT License](LICENSE-MIT).
