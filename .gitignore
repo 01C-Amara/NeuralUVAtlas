@@ -1,4 +1,9 @@
 /target/
 docs/assets/
 **/__pycache__/
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+**/.venv/
 *.pyc
+/paper/experiments/critique_response/geoint_component_ablation_output*/

@@ -40,6 +40,25 @@ The core PyTorch solver does not require the optional packages. Optional
 packages enable `libigl` baselines, xatlas preprocessing, notebooks, and
 Hugging Face dataset access.
 
+The GeoInt six-arm ablation has a narrower CPython 3.14.3 reference environment:
+
+```bash
+cd paper
+python -m venv .venv-geoint
+source .venv-geoint/bin/activate
+python -m pip install -r requirements-geoint-lock.txt
+```
+
+Use a separate environment for this protocol and do not install
+`robust-laplacian`, including through `requirements-optional.txt`. The public
+runner deliberately rejects that package so every arm uses the built-in manual
+cotangent backend. The lock records the frozen publication environment:
+Windows 11, an NVIDIA RTX 5070 Laptop GPU, driver 596.08, PyTorch 2.11 with
+cu128, and CUDA 12.8. Exact hashes identify the reviewed evidence; numerical
+identity across different GPU, driver, CUDA, or library stacks is not claimed.
+Runtime and disk requirements must come from the frozen per-scope reports
+rather than estimates from another run.
+
 ## Fast Smoke Checks
 
 ```bash
@@ -59,6 +78,123 @@ python scripts/run_manuscript_results.py \
   --skip-baselines \
   --continue-on-error
 ```
+
+## GeoInt Component Ablation
+
+The public runner is
+`paper/experiments/critique_response/run_geoint_component_ablation.py`. Its six
+matched arms are:
+
+| Arm | Only declared change from `full` |
+|---|---|
+| `full` | None |
+| `no_lbo` | Set the spectral feature count to zero |
+| `no_tutte` | Disable warm-up and use the spectral target |
+| `no_barrier` | Set both injectivity-barrier weights to zero |
+| `no_rejection` | Disable flip-based step rejection |
+| `neither` | Disable both the barrier and step rejection |
+
+Every arm uses seed 17. The clean publication protocol has 9 smoke attempts,
+18 compact attempts (Hand, Bob, and Camel x 6), and 282 broader attempts (47
+inputs x 6): 309 attempts over 50 unique inputs. The broader inputs contain
+1,443 parsed components; those are preprocessing units, not 1,443 independent
+benchmark samples. Compact and broader results are reported separately.
+
+### Local CPU check
+
+From `paper/`, run the generated two-triangle fixture through all six arms, then
+rebuild and verify its aggregate and TeX rows:
+
+```bash
+QUICK_ROOT=/tmp/geoint-quick-check
+python experiments/critique_response/run_geoint_component_ablation.py \
+  run --quick --device cpu --out-dir "$QUICK_ROOT"
+python experiments/critique_response/run_geoint_component_ablation.py \
+  aggregate --scope quick --out-dir "$QUICK_ROOT"
+python experiments/critique_response/run_geoint_component_ablation.py \
+  verify --scope quick --out-dir "$QUICK_ROOT"
+```
+
+This checks the public interface on CPU. It is deliberately small and is not a
+paper result.
+
+### Paper prepare, run, and aggregate
+
+After a release-cleared input tree is available with `compact/` and `broader/`
+matching `geoint_input_manifest.json` exactly, the complete flow from `paper/`
+is:
+
+```bash
+INPUT_ROOT=path/to/release-cleared-geoint-inputs
+OUT_DIR=/path/outside/the/repository/geoint-publication-run
+RUNNER=experiments/critique_response/run_geoint_component_ablation.py
+
+python "$RUNNER" prepare --scope all --input-root "$INPUT_ROOT" \
+  --out-dir "$OUT_DIR" --device cuda
+python "$RUNNER" run --scope all --input-root "$INPUT_ROOT" \
+  --out-dir "$OUT_DIR" --device cuda
+python "$RUNNER" aggregate --scope all --out-dir "$OUT_DIR"
+```
+
+The initial clean command does not use `--resume`; `all` is the exact ordered
+9/18/282 matrix. Use `--scope smoke`, `--scope compact`, or `--scope broader`
+to run one reviewed phase. `run` revalidates preparation before optimization.
+It retains every valid, invalid,
+non-finite, and exception attempt so table denominators cannot silently shrink.
+Deterministic policy activation occurs inside each durable attempt. A
+deterministic-operation or resource-exhaustion failure is recorded with its
+stage and category before the controller stops; ordinary mesh/solver failures
+remain recorded attempts and the matrix continues.
+
+### Release gates
+
+Paper preparation is intentionally blocked while any selected row in
+`geoint_input_licenses.csv` is unresolved. In the current repository evidence,
+Hand and Camel still need input-specific rights evidence, and the 47 broader
+processed inputs lack the recorded historical xatlas version and options needed
+for exact regeneration. The repository license CSV also marks three processed
+inputs as non-redistributable. `scripts/cut_mesh_with_xatlas.py` pins and records
+a new xatlas protocol for future cuts, but that does not retroactively establish
+the historical preprocessing. In particular, repeated fresh
+`77948_xatlas_cut` cuts made with pinned xatlas 0.0.11 agree byte-for-byte with
+one another, but the fresh result differs from the historical cut in the
+manifest. Do not treat the current manifest as permission to distribute its
+referenced inputs.
+
+Raw publication evidence must be supplied separately from the source
+repository. The `tables` command consumes only a 323-file bundle with a
+caller-supplied manifest SHA-256. It verifies the source/audit bindings, all 309
+record hashes and denominators, and regenerates compact and broader exports
+separately:
+
+```bash
+python "$RUNNER" tables \
+  --evidence-root "$EVIDENCE_ROOT" \
+  --evidence-manifest "$EVIDENCE_MANIFEST" \
+  --evidence-manifest-sha256 "$EVIDENCE_MANIFEST_SHA256" \
+  --output-dir "$TABLE_OUTPUT_DIR"
+```
+
+`TABLE_OUTPUT_DIR` must not already exist. The command writes the eight audited
+scope exports and then `sha256sums.txt`; it fails on missing, extra, changed, or
+aliased paths and never pools the two benchmark populations. Table tokens are
+fixed: `invalid` is a scientifically invalid endpoint, `NF` is a known
+non-finite value, `---` is unavailable, and `N/A` is not applicable.
+
+### Reproducibility levels
+
+- Input and artifact identity is byte-exact: manifests, parsed arrays, exact
+  typed final-state contracts, aggregate files, TeX rows, and the archive ledger
+  use SHA-256.
+
+- Runtime determinism is requested with seed 17, a fixed eigensolver RNG,
+  deterministic PyTorch algorithms, deterministic cuDNN settings, and a fixed
+  cuBLAS workspace policy. This does not claim bitwise-identical numerical
+  results across different GPU, driver, CUDA, or library stacks.
+
+- Exact hashes identify the reviewed frozen artifact. A fresh numerical rerun
+  on another stack should be assessed with release-recorded metric tolerances,
+  not by claiming cross-stack bitwise identity.
 
 ## Main Paper Entry Points
 
@@ -135,10 +271,10 @@ cargo run -q -p neuraluv-cli -- unwrap fixtures/simple_quad.obj \
 
 ## Result Locations
 
-PyTorch experiment outputs are written under `paper/experiments/` by the
-corresponding scripts; generated outputs are not committed by default. Rust
-atlas reports are emitted as JSON from `neuraluv-cli --json` or with
-`--report PATH`.
+Write PyTorch experiment outputs outside the repository. Generated results,
+manifests, logs, NPZ files, audit transcripts, and table evidence bundles are
+not source artifacts and are not committed. Rust atlas reports are emitted as
+JSON from `neuraluv-cli --json` or with `--report PATH`.
 
 For paper review, the minimal reproducibility path in this repository is: Rust
 tests and fixture smokes from the root README, PyTorch script help/syntax checks,
