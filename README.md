@@ -2,31 +2,35 @@
 
 > Validation-first UV atlas construction: a robust neural chart solver wrapped
 > in deterministic repair, routing, fallback coverage, packing, and loop-level
-> UV validation — so no invalid chart ever silently enters the final atlas.
+> UV validation — so no chart that fails the reported local test silently
+> enters the final atlas.
 
 ![NeuralUVAtlas — mesh to neural UV atlas](docs/assets/hero.png)
 
 `NeuralUVAtlas` is the Rust atlas-construction artifact accompanying
-*Continuous Neural Reparameterization as a Deep Geometric Prior for UV
-Unwrapping*. It provides deterministic mesh loading, repair, chart routing,
+*Validation-First Neural Reparameterization for Fixed-Chart UV Mapping*. It
+provides deterministic mesh loading, repair, chart routing,
 fallback coverage, packing, validation, JSON reporting, and C FFI bindings for
 the large-scale atlas checks reported in the paper.
 
 ### Why local validity matters
 
 A single flipped UV triangle can corrupt downstream texture baking or force
-manual repair. The neural chart solver targets foldover-free maps, and the
-atlas builder treats every chart as untrusted until loop-level UV validation
-and coverage checks pass.
+manual repair. The neural chart solver targets zero-flip, positive-determinant
+maps under the per-triangle test, and the atlas builder treats every chart as
+untrusted until loop-level UV validation and coverage checks pass. These local
+tests do not by themselves exclude nonlocal UV overlap or boundary
+self-intersection.
 
 ![Why robust UVs matter](docs/assets/why_robust_uvs.png)
 
 ### End-to-end result
 
-A generated mesh is repaired, charted, solved, and packed into a validated
-atlas; a checkerboard transfer through the result is foldover-free.
+A generated mesh is repaired, charted, solved, and packed into an atlas that
+passes the reported loop-local test; the checkerboard transfer has zero flipped
+triangles under that test.
 
-![Generated mesh to packed neural atlas to foldover-free checkerboard](docs/assets/paper_teaser.png)
+![Generated mesh to packed neural atlas to zero-flip checkerboard](docs/assets/paper_teaser.png)
 
 This repository is a unified artifact. The Rust crates provide deterministic
 atlas assembly, routing, packing, validation, and FFI. The `paper/` directory
@@ -324,7 +328,7 @@ when speed is more important than paper-method fidelity.
 Uses the native cotangent-weighted harmonic chart solver. Boundary vertices are
 mapped to a convex circle by boundary arclength; interior vertices are solved by
 positive cotangent-style relaxation with uniform fallback weights. Invalid
-results fall back to per-face cells.
+results under the reported local test fall back to per-face cells.
 
 `neural-native`, `paper-native`, `native-paper`
 
@@ -564,7 +568,7 @@ If you use this code, please cite:
 
 ```bibtex
 @misc{salehi2026continuousneuralreparameterizationdeep,
-      title={Continuous Neural Reparameterization as a Deep Geometric Prior for Robust Fixed-Chart UV Repair}, 
+      title={Continuous Neural Reparameterization as a Deep Geometric Prior for Robust Fixed-Chart UV Repair},
       author={Mohammad Sadegh Salehi},
       year={2026},
       eprint={2606.10050},

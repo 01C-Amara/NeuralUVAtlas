@@ -129,9 +129,11 @@ class UVOptimizer:
             f"(target={warmup_target_name}, mode={warmup_mode}, reduction={loss_reduction})..."
         )
         t0 = time.time()
+        phase_time = {"warmup": 0.0, "energy": 0.0, "joint": 0.0}
 
         pbar = tqdm(range(1, N + 1), desc="Optimizing", ncols=100)
         for iteration in pbar:
+            iteration_t0 = time.perf_counter()
             optimizer.zero_grad()
 
             uv = self._model_uv(model, features, warmup_target, residual_target)
@@ -213,6 +215,7 @@ class UVOptimizer:
             metrics["phase"] = phase
             metrics["step_rejected"] = step_rejected
             self.history.append(metrics)
+            phase_time[phase] += time.perf_counter() - iteration_t0
 
             if iteration % self.cfg.logging.log_interval == 0:
                 pbar.set_postfix({
@@ -293,6 +296,9 @@ class UVOptimizer:
             "epsilon_J": epsilon_j,
             "timing": {
                 "spectral": spectral_time,
+                "warmup": phase_time["warmup"],
+                "energy": phase_time["energy"],
+                "joint": phase_time["joint"],
                 "optimization": opt_time,
                 "total": spectral_time + opt_time,
             },

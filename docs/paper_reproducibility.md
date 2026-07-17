@@ -25,7 +25,8 @@ when the external datasets and optional baselines are available.
 ```bash
 cd paper
 python -m venv .venv
-source .venv/bin/activate
+# PowerShell: .\.venv\Scripts\Activate.ps1
+# POSIX shell: source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
@@ -45,7 +46,8 @@ The GeoInt six-arm ablation has a narrower CPython 3.14.3 reference environment:
 ```bash
 cd paper
 python -m venv .venv-geoint
-source .venv-geoint/bin/activate
+# PowerShell: .\.venv-geoint\Scripts\Activate.ps1
+# POSIX shell: source .venv-geoint/bin/activate
 python -m pip install -r requirements-geoint-lock.txt
 ```
 
@@ -195,6 +197,85 @@ non-finite value, `---` is unavailable, and `N/A` is not applicable.
 - Exact hashes identify the reviewed frozen artifact. A fresh numerical rerun
   on another stack should be assessed with release-recorded metric tolerances,
   not by claiming cross-stack bitwise identity.
+
+## Matched SIREN vs Direct-UV Control
+
+The matched control is implemented by
+`paper/experiments/critique_response/run_matched_direct_uv.py`. It evaluates
+Hand, Bob, Camel, and the same 47 stratified xatlas-cut inputs with two arms:
+SIREN weights and direct per-vertex UV variables. Both arms start from the exact
+same float32 Tutte map and share the area-mean stable Symmetric Dirichlet energy,
+determinant barrier, Adam/cosine schedule, clipping, invalid-step rejection,
+acceptance rule, 5,000 total iterations (200 schedule-hold + 4,800 energy), and
+seed 17. The direct arm has no network fitting or LBO computation.
+
+Use the CPython 3.14.3 environment frozen by
+`paper/requirements-geoint-lock.txt` for the publication run. Do not install
+`robust-laplacian` (including through `requirements-optional.txt`): the
+canonical neural arm uses the manual cotangent LBO backend, and the publication
+gate records and checks that backend.
+
+Run the focused contract tests from `paper/`:
+
+```bash
+python -m pytest -q experiments/critique_response/test_matched_direct_uv.py
+```
+
+With a separately supplied input tree whose bytes and parsed arrays match
+`experiments/critique_response/geoint_input_manifest.json`, the canonical CUDA
+run is:
+
+```bash
+INPUT_ROOT=/path/to/release-cleared-geoint-inputs
+OUT_DIR=/path/outside/the/repository/matched-direct-uv
+RUNNER=experiments/critique_response/run_matched_direct_uv.py
+
+python "$RUNNER" run --scope all \
+  --compact-dir "$INPUT_ROOT/compact" \
+  --broader-dir "$INPUT_ROOT/broader" \
+  --output-dir "$OUT_DIR" --device cuda
+python "$RUNNER" aggregate --output-dir "$OUT_DIR"
+```
+
+If an identical run is externally interrupted, repeat the `run` command with
+`--resume`. Resume validates every existing record against the input identity,
+parsed/solver arrays, protocol, method, and seed before skipping it. It also
+requires the pinned requested device, environment fingerprint, and spectral
+backend to match, and never overwrites the existing identity files.
+
+The publication gate requires the bundled manifest SHA-256, the canonical
+default protocol, seed 17, an available CUDA device, the manual cotangent LBO
+backend, exactly 3 compact plus 47 broader inputs, both methods for every input,
+and no `--limit` or iteration overrides. Only that 100-attempt matrix can emit
+`summary.json` and `matched_direct_uv_table.tex`; reduced, CPU, reseeded, or
+altered-protocol runs emit `summary.partial.json` only. Manifest/input-identity
+prevalidation is a prerequisite and aborts a run if it fails; afterward,
+per-arm errors and non-finite endpoints remain in the attempted denominator.
+New runs use schema 2. A narrow schema-1 compatibility path exists only for the
+already-started canonical artifact; it infers a manual backend at validation
+time without rewriting that artifact.
+
+Each input is checked twice for auditability. The manifest records hashes from
+its deterministic OBJ parser; the runner separately records hashes from the
+actual first-author solver loader. Vertex indexing can differ between those
+parsers, so the hashes need not equal each other, but both contracts must match
+their own recorded hashes/counts and both arms must return the same
+solver-loaded vertex and face arrays. Publication aggregation rechecks these
+fields before writing the table.
+
+The compact table reports valid/attempted, non-positive triangles with their
+evaluated-triangle denominators, median and mean ESD, minimum determinant,
+median schedule-hold and energy-optimization times, end-to-end time, and
+rejected steps. The JSON summary additionally records median stopping
+iteration. End-to-end time
+includes loading, normalization, Tutte/triangle setup, optimization, and final
+metrics; the neural arm additionally includes LBO/features/model construction.
+Except for valid/attempted, these summaries use finite completed endpoints;
+the non-positive count uses all evaluated triangles among those endpoints.
+Manifest/hash prevalidation is outside that timer. The historical input-license
+and xatlas-regeneration limitations described above remain unchanged, so this
+is a complete execution/audit path once cleared inputs are supplied, not a claim
+that the historical processed inputs can currently be redistributed.
 
 ## Main Paper Entry Points
 

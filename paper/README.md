@@ -1,7 +1,7 @@
 # PyTorch Paper Reproducibility Snapshot
 
-This directory contains the PyTorch research implementation for *Continuous
-Neural Reparameterization as a Deep Geometric Prior for UV Unwrapping*. It is
+This directory contains the PyTorch research implementation for
+*Validation-First Neural Reparameterization for Fixed-Chart UV Mapping*. It is
 included inside `NeuralUVAtlas` so the repository contains both the Rust atlas
 implementation and the paper-side reproducibility code.
 
@@ -13,7 +13,8 @@ results, copied paper figures, and LaTeX manuscript sources.
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate
+# PowerShell: .\.venv\Scripts\Activate.ps1
+# POSIX shell: source .venv/bin/activate
 python -m pip install -r requirements.txt
 
 python scripts/run_manuscript_results.py --help
@@ -67,6 +68,45 @@ fresh cuts made with pinned xatlas 0.0.11 match each other byte-for-byte but
 differ from the historical cut, whose xatlas version and options were not
 recorded. Paper verification stays closed until that provenance and the other
 release gates are resolved.
+
+## Matched Direct-UV Control
+
+`experiments/critique_response/run_matched_direct_uv.py` compares the SIREN
+parameterization with direct per-vertex UV optimization. Both arms use the same
+frozen input, exact Tutte start, area-mean extended Symmetric Dirichlet energy,
+barrier, Adam/cosine schedule, 200-step schedule hold plus 4,800 energy steps,
+invalid-step rejection, seed 17, and acceptance rule; only the optimized
+variables differ.
+
+The publication run uses the same CPython 3.14.3 environment frozen by
+`requirements-geoint-lock.txt`. Do not install `robust-laplacian` (including
+through `requirements-optional.txt`): the canonical neural arm uses the manual
+cotangent LBO backend, and the publication gate records and checks that choice.
+
+Run its focused tests from this `paper/` directory:
+
+```bash
+python -m pytest -q experiments/critique_response/test_matched_direct_uv.py
+```
+
+After the separately supplied inputs pass the adjacent 50-input manifest, a
+small CPU interface check can run the first compact input with reduced budgets:
+
+```bash
+INPUT_ROOT=/path/to/geoint-inputs
+OUT_DIR=/tmp/matched-direct-uv-smoke
+python experiments/critique_response/run_matched_direct_uv.py run \
+  --scope compact --limit 1 --iterations 5 --warmup-iterations 1 \
+  --compact-dir "$INPUT_ROOT/compact" --broader-dir "$INPUT_ROOT/broader" \
+  --output-dir "$OUT_DIR" --device cpu
+```
+
+This deliberately writes `summary.partial.json`, not publication TeX. The full
+3 compact + 47 broader run and its audit contract are documented in
+[`../docs/paper_reproducibility.md`](../docs/paper_reproducibility.md). Exact
+historical processed inputs remain subject to the existing license and xatlas
+provenance release gates; this code snapshot does not claim that they are
+redistributable or exactly regenerable.
 
 ## Contents
 
