@@ -565,7 +565,6 @@ neural solve so invalid neural outputs do not enter the final atlas silently.
 ## Citation
 
 If you use this code, please cite:
-
 ```bibtex
 @misc{salehi2026continuousneuralreparameterizationdeep,
       title={Continuous Neural Reparameterization as a Deep Geometric Prior for Robust Fixed-Chart UV Repair},
